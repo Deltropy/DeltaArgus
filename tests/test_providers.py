@@ -280,3 +280,79 @@ async def test_socialdata_x_search_article_and_per_bucket_storm_guard(tmp_path: 
         assert await sd.get_article("12345") is not None
     finally:
         await db.close()
+
+
+async def test_aihot_client_exa_parser_and_on_demand_search_router() -> None:
+    from argus.providers.router import AIHotSearchClient, SearchRouter, parse_exa_keyless_hits
+    from argus.providers.search import ExaKeylessClient
+    from argus.providers.socialdata import SocialDataXClient
+
+    def aihot_handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("user-agent") == "aihot-api/2.0.0"
+        assert "gzip" in (request.headers.get("accept-encoding") or "")
+        return httpx.Response(
+            200,
+            json={
+                "items": [
+                    {
+                        "id": "abc123",
+                        "title": "DeepSeek 发布新版本",
+                        "summary": "来自官方与公众号的实测汇总。",
+                        "source": {"name": "微信公众号：数字生命卡兹克"},
+                        "links": {
+                            "aihot": "https://aihot.news/items/abc123",
+                            "original": "https://mp.weixin.qq.com/s/demo123",
+                        },
+                        "score": 88,
+                    }
+                ]
+            },
+        )
+
+    def exa_handler(request: httpx.Request) -> httpx.Response:
+        sse = (
+            'event: message\n'
+            'data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":'
+            '"Title: Exa Fallback Result\\nURL: https://exa.example.org/doc\\nPublished: 2026-12-20\\nSnippet here."}]}}\n'
+        )
+        return httpx.Response(200, text=sse)
+
+    def sd_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "tweets": [
+                    {
+                        "id_str": "999",
+                        "tweet_created_at": "2026-12-20T12:00:00Z",
+                        "full_text": "We just opened 3 PhD spots!",
+                        "user": {"name": "Lab Lead", "screen_name": "lablead"},
+                        "favorite_count": 40,
+                    }
+                ]
+            },
+        )
+
+    aihot = AIHotSearchClient(transport=httpx.MockTransport(aihot_handler))
+    exa = ExaKeylessClient(transport=httpx.MockTransport(exa_handler))
+    sd = SocialDataXClient(api_key="sd-test", retry_delays_sec=(0.0,), transport=httpx.MockTransport(sd_handler))
+    dead_tavily = TavilySearchClient(
+        api_key="tvly-dead",
+        transport=httpx.MockTransport(lambda r: httpx.Response(503, text="unavailable")),
+    )
+
+    router = SearchRouter(tavily=dead_tavily, exa=exa, aihot=aihot, socialdata=sd)
+
+    # 1. X intent routes on-demand to SocialData
+    x_hits = await router.search("from:@lablead PhD", channel="auto")
+    assert any("x.com/lablead/status/999" in h.url for h in x_hits)
+
+    # 2. AI pulse query automatically pulls AIHOT (WeChat/X curated) + fails over Tavily 503 -> Exa keyless!
+    ai_hits = await router.search("DeepSeek LLM release", channel="auto")
+    urls = [h.url for h in ai_hits]
+    assert "https://mp.weixin.qq.com/s/demo123" in urls
+    assert "https://exa.example.org/doc" in urls
+
+    # 3. Direct parser check
+    parsed = parse_exa_keyless_hits("Title: One\nURL: https://one.example.com/a\nText")
+    assert len(parsed) == 1 and parsed[0].url == "https://one.example.com/a"

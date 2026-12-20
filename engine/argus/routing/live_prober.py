@@ -6,7 +6,8 @@ import json
 from typing import Any
 
 from argus.contracts import AcquisitionTier, TopicConfig
-from argus.providers.search import FirecrawlScrapeClient, TavilySearchClient
+from argus.providers.router import SearchBackend
+from argus.providers.search import FirecrawlScrapeClient, JinaReaderClient
 from argus.routing.classifier import classify_response
 from argus.routing.http_client import GuardedHttpClient
 from argus.routing.probe import CapturedXhrCall, ProbeOutcome
@@ -35,12 +36,14 @@ class LiveProbeBackend:
         self,
         *,
         http_client: GuardedHttpClient | None = None,
-        tavily: TavilySearchClient | None = None,
+        tavily: SearchBackend | None = None,
         firecrawl: FirecrawlScrapeClient | None = None,
+        jina: JinaReaderClient | None = None,
     ) -> None:
         self._http = http_client or GuardedHttpClient()
         self._tavily = tavily
         self._firecrawl = firecrawl
+        self._jina = jina
 
     async def probe(
         self,
@@ -120,26 +123,32 @@ class LiveProbeBackend:
             )
 
         if target_tier == AcquisitionTier.L2:
-            if self._firecrawl is None:
+            scrapers = [s for s in (self._firecrawl, self._jina) if s is not None]
+            if not scrapers:
                 return ProbeOutcome(
                     status="error",
                     tier_used=AcquisitionTier.L2,
-                    reason="Firecrawl API key not configured for L2 probing",
+                    reason="No L2 renderer (Firecrawl / Jina) configured for L2 probing",
                     cost_usd=total_cost,
                 )
-            scraped = await self._firecrawl.scrape(seed_url)
-            total_cost += scraped.cost_usd
-            if not scraped.markdown.strip():
-                return ProbeOutcome(
-                    status="error",
-                    tier_used=AcquisitionTier.L2,
-                    reason="Firecrawl returned empty markdown",
-                    cost_usd=total_cost,
-                )
+            last_err = "L2 renderer returned empty markdown"
+            for scraper in scrapers:
+                try:
+                    scraped = await scraper.scrape(seed_url)
+                    total_cost += scraped.cost_usd
+                    if scraped.markdown.strip():
+                        return ProbeOutcome(
+                            status="ok",
+                            tier_used=AcquisitionTier.L2,
+                            sample_records=[{"url": scraped.url, "title": scraped.title, "markdown": scraped.markdown[:4000]}],
+                            cost_usd=total_cost,
+                        )
+                except Exception as exc:  # noqa: BLE001 - failover from Firecrawl to Jina cleanly
+                    last_err = str(exc)[:240]
             return ProbeOutcome(
-                status="ok",
+                status="error",
                 tier_used=AcquisitionTier.L2,
-                sample_records=[{"url": scraped.url, "title": scraped.title, "markdown": scraped.markdown[:4000]}],
+                reason=last_err,
                 cost_usd=total_cost,
             )
 

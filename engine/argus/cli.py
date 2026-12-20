@@ -14,7 +14,14 @@ from argus.contracts import TicketEnvelope, TicketPriority, TicketRequester, Tic
 from argus.fast_loop.event_bus import load_all_subscriptions
 from argus.fast_loop.runner import load_topic_config, run_topic_fast_loop
 from argus.providers.llm import LLMPatchGenerator, OpenAICompatLLM
-from argus.providers.search import ExaKeylessClient, FirecrawlScrapeClient, TavilySearchClient
+from argus.providers.router import AIHotSearchClient, SearchRouter
+from argus.providers.search import (
+    ExaKeylessClient,
+    FirecrawlScrapeClient,
+    JinaReaderClient,
+    TavilySearchClient,
+)
+from argus.providers.socialdata import SocialDataXClient
 from argus.routing.http_client import GuardedHttpClient
 from argus.routing.live_prober import LiveProbeBackend
 from argus.slow_loop.mailbox import TicketMailbox
@@ -26,6 +33,39 @@ from argus.storage.receipts import PaidReceiptLedger
 from argus.storage.streams import load_latest_payloads
 
 
+def _build_search_router(settings: ArgusSettings, ledger: PaidReceiptLedger) -> SearchRouter:
+    tavily = TavilySearchClient(api_key=settings.tavily_api_key, ledger=ledger) if settings.tavily_api_key else None
+    exa = ExaKeylessClient()
+    aihot = AIHotSearchClient(base_url=settings.aihot_base_url)
+    socialdata = (
+        SocialDataXClient(
+            api_key=settings.socialdata_api_key,
+            base_url=settings.socialdata_base_url,
+            ledger=ledger,
+        )
+        if settings.socialdata_api_key
+        else None
+    )
+    return SearchRouter(tavily=tavily, exa=exa, aihot=aihot, socialdata=socialdata)
+
+
+def _build_l2_clients(
+    settings: ArgusSettings,
+    ledger: PaidReceiptLedger,
+) -> tuple[FirecrawlScrapeClient | None, JinaReaderClient]:
+    firecrawl = (
+        FirecrawlScrapeClient(api_key=settings.firecrawl_api_key, ledger=ledger)
+        if settings.firecrawl_api_key
+        else None
+    )
+    jina = JinaReaderClient(
+        api_key=settings.jina_api_key,
+        base_url=settings.jina_base_url,
+        ledger=ledger if settings.jina_api_key else None,
+    )
+    return firecrawl, jina
+
+
 def _default_repo_root() -> Path:
     return Path.cwd()
 
@@ -35,12 +75,8 @@ async def _cmd_run_topic(repo_root: Path, topic_id: str) -> int:
     db = await open_db(repo_root / "data" / "argus.db")
     try:
         ledger = PaidReceiptLedger(db)
-        firecrawl = (
-            FirecrawlScrapeClient(api_key=settings.firecrawl_api_key, ledger=ledger)
-            if settings.firecrawl_api_key
-            else None
-        )
-        http_client = GuardedHttpClient(l2_scraper=firecrawl)
+        firecrawl, jina = _build_l2_clients(settings, ledger)
+        http_client = GuardedHttpClient(l2_scraper=firecrawl, l2_fallback_scraper=jina)
         summary = await run_topic_fast_loop(
             workspace_root=repo_root / "workspace",
             streams_root=repo_root / "data" / "streams",
@@ -141,6 +177,29 @@ async def _cmd_check_providers(repo_root: Path) -> int:
         except Exception as exc:  # noqa: BLE001
             results["exa_keyless"] = {"ok": False, "error": str(exc)[:160]}
 
+        try:
+            aihot = AIHotSearchClient(base_url=settings.aihot_base_url)
+            ah_hits = await aihot.search("AI", max_results=2)
+            results["aihot"] = {
+                "ok": len(ah_hits) > 0,
+                "hits": len(ah_hits),
+                "top_title": ah_hits[0].title[:80] if ah_hits else None,
+            }
+        except Exception as exc:  # noqa: BLE001
+            results["aihot"] = {"ok": False, "error": str(exc)[:160]}
+
+        results["jina_reader"] = {
+            "configured": bool(settings.jina_api_key),
+            "mode": "keyed" if settings.jina_api_key else "keyless_fallback",
+            "base_url": settings.jina_base_url,
+        }
+        results["socialdata_x"] = {
+            "configured": bool(settings.socialdata_api_key),
+            "note": "ready for on-demand X/Twitter search & X Articles"
+            if settings.socialdata_api_key
+            else "optional — set SOCIALDATA_API_KEY in .env to unlock X/Twitter search",
+        }
+
         print(json.dumps(results, ensure_ascii=False, indent=2))
         return 0
     finally:
@@ -166,19 +225,15 @@ async def _cmd_create_topic(
             model=settings.llm_model,
             ledger=ledger,
         )
-        tavily = TavilySearchClient(api_key=settings.tavily_api_key, ledger=ledger) if settings.tavily_api_key else None
-        firecrawl = (
-            FirecrawlScrapeClient(api_key=settings.firecrawl_api_key, ledger=ledger)
-            if settings.firecrawl_api_key
-            else None
-        )
-        http_client = GuardedHttpClient(l2_scraper=firecrawl)
+        search_router = _build_search_router(settings, ledger)
+        firecrawl, jina = _build_l2_clients(settings, ledger)
+        http_client = GuardedHttpClient(l2_scraper=firecrawl, l2_fallback_scraper=jina)
         topic_cfg = load_topic_config(repo_root / "workspace", topic_id)
         if topic_cfg.upstream_topic_id:
             http_client.upstream_records = load_latest_payloads(
                 repo_root / "data" / "streams", topic_cfg.upstream_topic_id
             )
-        prober = LiveProbeBackend(http_client=http_client, tavily=tavily, firecrawl=firecrawl)
+        prober = LiveProbeBackend(http_client=http_client, tavily=search_router, firecrawl=firecrawl, jina=jina)
         patcher = LLMPatchGenerator(llm)
         engineer = TopicEngineer(
             repo_root=repo_root,
@@ -237,12 +292,12 @@ async def _cmd_onboard_project(repo_root: Path, goal: str) -> int:
             model=settings.llm_model,
             ledger=ledger,
         )
-        tavily = TavilySearchClient(api_key=settings.tavily_api_key, ledger=ledger) if settings.tavily_api_key else None
+        search_router = _build_search_router(settings, ledger)
         mailbox = TicketMailbox(db, tickets_archive_dir=repo_root / "workspace" / "tickets")
         architect = ProjectArchitect(
             workspace_root=repo_root / "workspace",
             llm=llm,
-            tavily=tavily,
+            tavily=search_router,
             mailbox=mailbox,
         )
         res = await architect.onboard(goal, write_workspace=True)

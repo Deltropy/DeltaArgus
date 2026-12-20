@@ -28,7 +28,8 @@ from argus.contracts import (
     TopicRole,
 )
 from argus.providers.llm import OpenAICompatLLM
-from argus.providers.search import SearchHit, TavilySearchClient
+from argus.providers.router import SearchBackend
+from argus.providers.search import SearchHit
 from argus.slow_loop.mailbox import TicketMailbox
 from argus.storage.receipts import ProviderRejectedError
 
@@ -528,7 +529,7 @@ class ProjectArchitect:
         *,
         workspace_root: Path,
         llm: OpenAICompatLLM,
-        tavily: TavilySearchClient | None = None,
+        tavily: SearchBackend | None = None,
         mailbox: TicketMailbox | None = None,
     ) -> None:
         self._workspace_root = workspace_root
