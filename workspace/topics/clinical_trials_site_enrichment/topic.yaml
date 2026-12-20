@@ -12,6 +12,10 @@ join_keys:
 - site_name
 - principal_investigator
 - device_vendor
+identity_fields:
+- nct_or_grant_id
+- site_name
+identity_version: idv1
 scope:
   region: US
   languages:

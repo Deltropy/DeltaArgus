@@ -1,16 +1,21 @@
-"""Live ProbeBackend combining L0a direct HTTP (with smart JSON schema sampling), L1 Tavily, and L2 Firecrawl."""
+"""Live ProbeBackend combining L0a httpx, L0b curl_cffi TLS, L1 Search, L2 renderers, and L3 Patchright XHR."""
 
 from __future__ import annotations
 
 import json
-from typing import Any
+import time
+from typing import Any, Protocol
 
 from argus.contracts import AcquisitionTier, TopicConfig
 from argus.providers.router import SearchBackend
 from argus.providers.search import FirecrawlScrapeClient, JinaReaderClient
 from argus.routing.classifier import classify_response
-from argus.routing.http_client import GuardedHttpClient
+from argus.routing.http_client import DEFAULT_L0B_IMPERSONATE, GuardedHttpClient
 from argus.routing.probe import CapturedXhrCall, ProbeOutcome
+
+
+class XhrSniffer(Protocol):
+    async def sniff_json_xhr(self, url: str) -> list[CapturedXhrCall]: ...
 
 
 def _compact_sample(value: Any, *, max_str: int = 140, max_items: int = 2, depth: int = 0) -> Any:
@@ -30,7 +35,7 @@ def _compact_sample(value: Any, *, max_str: int = 140, max_items: int = 2, depth
 
 
 class LiveProbeBackend:
-    """Implements TopicEngineer's ProbeBackend using configured L0/L1/L2 clients."""
+    """Implements TopicEngineer's ProbeBackend using L0a/L0b/L1/L2/L3 clients and optional CapabilityRegistry."""
 
     def __init__(
         self,
@@ -39,11 +44,42 @@ class LiveProbeBackend:
         tavily: SearchBackend | None = None,
         firecrawl: FirecrawlScrapeClient | None = None,
         jina: JinaReaderClient | None = None,
+        l3_sniffer: XhrSniffer | None = None,
+        registry: Any | None = None,
     ) -> None:
         self._http = http_client or GuardedHttpClient()
         self._tavily = tavily
         self._firecrawl = firecrawl
         self._jina = jina
+        self._l3_sniffer = l3_sniffer
+        self._registry = registry
+
+    def _record_capability(self, cap_id: str, *, success: bool, started_at: float) -> None:
+        if self._registry is None:
+            return
+        latency_ms = max(1.0, (time.perf_counter() - started_at) * 1000.0)
+        self._registry.record_outcome(cap_id, success=success, latency_ms=latency_ms)
+
+    def _ordered_l2_scrapers(self, domain: str | None) -> list[tuple[str, Any]]:
+        available: dict[str, Any] = {}
+        if self._firecrawl is not None:
+            available["firecrawl_cloud"] = self._firecrawl
+        if self._jina is not None:
+            available["jina_reader"] = self._jina
+        if not available:
+            return []
+        if self._registry is not None:
+            ranked = self._registry.rank_for_tier(
+                AcquisitionTier.L2,
+                domain=domain,
+                available_ids=set(available),
+            )
+            ordered = [(entry.id, available[entry.id]) for entry in ranked if entry.id in available]
+            for cap_id, scraper in available.items():
+                if all(cid != cap_id for cid, _ in ordered):
+                    ordered.append((cap_id, scraper))
+            return ordered
+        return list(available.items())
 
     async def probe(
         self,
@@ -53,6 +89,7 @@ class LiveProbeBackend:
         context: dict[str, Any],
     ) -> ProbeOutcome:
         seed_url = str(topic.scope.get("api_endpoint") or topic.scope.get("seed_url") or "").strip()
+        domain = str(topic.scope.get("source_domain") or "").strip().lower() or None
         total_cost = 0.0
 
         if not seed_url and self._tavily is not None:
@@ -70,7 +107,21 @@ class LiveProbeBackend:
             )
 
         if target_tier in (AcquisitionTier.L0A, AcquisitionTier.L0B):
-            resp = await self._http.get(seed_url)
+            cap_id = "http_impersonate_adaptive" if target_tier == AcquisitionTier.L0B else "http_direct"
+            t0 = time.perf_counter()
+            try:
+                resp = await self._http.get(
+                    seed_url,
+                    impersonate=DEFAULT_L0B_IMPERSONATE if target_tier == AcquisitionTier.L0B else None,
+                )
+            except Exception as exc:  # noqa: BLE001
+                self._record_capability(cap_id, success=False, started_at=t0)
+                return ProbeOutcome(
+                    status="error",
+                    tier_used=target_tier,
+                    reason=str(exc)[:240],
+                    cost_usd=total_cost,
+                )
             body = resp.text()
             ctype = resp.headers.get("content-type", "")
             cls = classify_response(
@@ -81,6 +132,7 @@ class LiveProbeBackend:
                 http_status=resp.status_code,
             )
             if cls.status != "ok":
+                self._record_capability(cap_id, success=False, started_at=t0)
                 return ProbeOutcome(
                     status=cls.status,
                     tier_used=target_tier,
@@ -89,6 +141,7 @@ class LiveProbeBackend:
                     cost_usd=total_cost,
                 )
 
+            self._record_capability(cap_id, success=True, started_at=t0)
             xhr_calls: list[CapturedXhrCall] = []
             sample_records: list[dict[str, Any]] = []
             if "json" in ctype.lower() or body.lstrip().startswith(("{", "[")):
@@ -123,7 +176,7 @@ class LiveProbeBackend:
             )
 
         if target_tier == AcquisitionTier.L2:
-            scrapers = [s for s in (self._firecrawl, self._jina) if s is not None]
+            scrapers = self._ordered_l2_scrapers(domain)
             if not scrapers:
                 return ProbeOutcome(
                     status="error",
@@ -160,11 +213,13 @@ class LiveProbeBackend:
                         pass
 
             last_err = "L2 renderer returned empty markdown"
-            for scraper in scrapers:
+            for cap_id, scraper in scrapers:
+                t0 = time.perf_counter()
                 try:
                     scraped = await scraper.scrape(seed_url)
                     total_cost += scraped.cost_usd
                     if scraped.markdown.strip():
+                        self._record_capability(cap_id, success=True, started_at=t0)
                         samples: list[dict[str, Any]] = [
                             {"url": scraped.url, "title": scraped.title, "markdown": scraped.markdown[:4000]}
                         ]
@@ -181,7 +236,9 @@ class LiveProbeBackend:
                             sample_records=samples,
                             cost_usd=total_cost,
                         )
-                except Exception as exc:  # noqa: BLE001 - failover from Firecrawl to Jina cleanly
+                    self._record_capability(cap_id, success=False, started_at=t0)
+                except Exception as exc:  # noqa: BLE001 - failover cleanly to next L2 renderer
+                    self._record_capability(cap_id, success=False, started_at=t0)
                     last_err = str(exc)[:240]
             return ProbeOutcome(
                 status="error",
@@ -190,9 +247,55 @@ class LiveProbeBackend:
                 cost_usd=total_cost,
             )
 
+        if target_tier == AcquisitionTier.L3:
+            if self._l3_sniffer is None:
+                return ProbeOutcome(
+                    status="error",
+                    tier_used=AcquisitionTier.L3,
+                    reason="No L3 PatchrightXhrSniffer configured for L3 probing",
+                    cost_usd=total_cost,
+                )
+            t0 = time.perf_counter()
+            try:
+                captured = await self._l3_sniffer.sniff_json_xhr(seed_url)
+            except Exception as exc:  # noqa: BLE001
+                self._record_capability("patchright_local_cdp", success=False, started_at=t0)
+                return ProbeOutcome(
+                    status="error",
+                    tier_used=AcquisitionTier.L3,
+                    reason=f"L3 XHR sniff failed: {str(exc)[:220]}",
+                    cost_usd=total_cost,
+                )
+            if not captured:
+                self._record_capability("patchright_local_cdp", success=False, started_at=t0)
+                return ProbeOutcome(
+                    status="error",
+                    tier_used=AcquisitionTier.L3,
+                    reason="L3 browser session loaded page but captured 0 JSON XHR endpoints",
+                    cost_usd=total_cost,
+                )
+            self._record_capability("patchright_local_cdp", success=True, started_at=t0)
+            l3_samples = [
+                {
+                    "url": call.url,
+                    "method": call.method,
+                    "status_code": call.status_code,
+                    "keys": call.sample_json_keys,
+                    "preview": call.sample_preview,
+                }
+                for call in captured[:5]
+            ]
+            return ProbeOutcome(
+                status="ok",
+                tier_used=AcquisitionTier.L3,
+                xhr_calls=captured,
+                sample_records=l3_samples,
+                cost_usd=total_cost,
+            )
+
         return ProbeOutcome(
             status="error",
             tier_used=target_tier,
-            reason=f"Tier {target_tier.value} requires local Patchright browser session",
+            reason=f"Unsupported probe tier {target_tier.value}",
             cost_usd=total_cost,
         )

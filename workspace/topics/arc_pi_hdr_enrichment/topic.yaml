@@ -10,6 +10,10 @@ upstream_topic_id: arc_grants_registry
 join_keys:
 - grantee_institution
 - investigators
+identity_fields:
+- institution
+- project_title
+identity_version: idv1
 scope:
   region: AU
   languages:

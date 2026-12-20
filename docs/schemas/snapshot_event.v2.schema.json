@@ -1,0 +1,932 @@
+{
+  "$defs": {
+    "AcquisitionTier": {
+      "description": "Acquisition ladder from cheapest deterministic HTTP to full stateful browser.",
+      "enum": [
+        "L0a",
+        "L0b",
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "title": "AcquisitionTier",
+      "type": "string"
+    },
+    "ArtifactRef": {
+      "description": "Controlled reference to a raw fetched response artifact (never stores secrets/credentials).",
+      "properties": {
+        "artifact_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Artifact Id"
+        },
+        "storage_uri": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Storage Uri"
+        },
+        "digest_algorithm": {
+          "const": "sha256",
+          "default": "sha256",
+          "title": "Digest Algorithm",
+          "type": "string"
+        },
+        "digest_value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Digest Value"
+        },
+        "media_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Media Type"
+        },
+        "byte_length": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Byte Length"
+        },
+        "access_scope": {
+          "default": "internal",
+          "enum": [
+            "public",
+            "internal",
+            "restricted"
+          ],
+          "title": "Access Scope",
+          "type": "string"
+        },
+        "retention_policy": {
+          "default": "keep_90d",
+          "enum": [
+            "keep_90d",
+            "keep_30d",
+            "ephemeral",
+            "no_store_license"
+          ],
+          "title": "Retention Policy",
+          "type": "string"
+        },
+        "verifiable": {
+          "default": true,
+          "title": "Verifiable",
+          "type": "boolean"
+        },
+        "unverifiable_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unverifiable Reason"
+        }
+      },
+      "title": "ArtifactRef",
+      "type": "object"
+    },
+    "AtomicClaim": {
+      "description": "Lightweight assertion emitted alongside snapshots for downstream RAG/graph ingestion.",
+      "properties": {
+        "subject": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Subject",
+          "type": "string"
+        },
+        "predicate": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Predicate",
+          "type": "string"
+        },
+        "object_value": {
+          "maxLength": 300,
+          "minLength": 1,
+          "title": "Object Value",
+          "type": "string"
+        },
+        "effective_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Effective At"
+        },
+        "evidence_quote": {
+          "maxLength": 600,
+          "minLength": 1,
+          "title": "Evidence Quote",
+          "type": "string"
+        },
+        "conditions": {
+          "items": {
+            "$ref": "#/$defs/GroundedCondition"
+          },
+          "maxItems": 4,
+          "title": "Conditions",
+          "type": "array"
+        },
+        "grounded_in": {
+          "default": "derived_payload",
+          "enum": [
+            "raw_artifact",
+            "derived_payload"
+          ],
+          "title": "Grounded In",
+          "type": "string"
+        },
+        "artifact_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Artifact Id"
+        },
+        "char_start": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Char Start"
+        },
+        "char_end": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Char End"
+        },
+        "is_summary_or_inference": {
+          "default": false,
+          "title": "Is Summary Or Inference",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "subject",
+        "predicate",
+        "object_value",
+        "evidence_quote"
+      ],
+      "title": "AtomicClaim",
+      "type": "object"
+    },
+    "CadenceMeta": {
+      "description": "Sampling regularity and 3-axis cadence metadata gating downstream time-series algorithms.",
+      "properties": {
+        "regularity": {
+          "default": "irregular_event",
+          "enum": [
+            "regular_interval",
+            "irregular_event"
+          ],
+          "title": "Regularity",
+          "type": "string"
+        },
+        "expected_interval_sec": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected Interval Sec"
+        },
+        "planned_cron": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Planned Cron"
+        },
+        "actual_success_interval_sec": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Actual Success Interval Sec"
+        },
+        "change_event_interval_sec": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Change Event Interval Sec"
+        }
+      },
+      "title": "CadenceMeta",
+      "type": "object"
+    },
+    "FieldObservationState": {
+      "description": "Explicit 4-state field absence/value semantics preventing silent false/missing conflation.",
+      "properties": {
+        "state": {
+          "enum": [
+            "present",
+            "explicit_false",
+            "not_provided",
+            "parse_failed",
+            "explicitly_cleared"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "raw_value": {
+          "anyOf": [
+            {},
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Raw Value"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "title": "FieldObservationState",
+      "type": "object"
+    },
+    "FieldProvenance": {
+      "description": "Binds a structured field or text span back to a JSON Pointer / text offset and transform steps.",
+      "properties": {
+        "field_name": {
+          "minLength": 1,
+          "title": "Field Name",
+          "type": "string"
+        },
+        "source_layer": {
+          "default": "derived_payload",
+          "enum": [
+            "raw_artifact",
+            "derived_payload",
+            "summary"
+          ],
+          "title": "Source Layer",
+          "type": "string"
+        },
+        "artifact_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Artifact Id"
+        },
+        "json_pointer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Json Pointer"
+        },
+        "text_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text Version"
+        },
+        "char_start": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Char Start"
+        },
+        "char_end": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Char End"
+        },
+        "transform_steps": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Transform Steps",
+          "type": "array"
+        }
+      },
+      "required": [
+        "field_name"
+      ],
+      "title": "FieldProvenance",
+      "type": "object"
+    },
+    "GroundedCondition": {
+      "description": "Verbatim applicability condition verified as an exact substring of the source text.",
+      "properties": {
+        "quote": {
+          "maxLength": 400,
+          "minLength": 1,
+          "title": "Quote",
+          "type": "string"
+        }
+      },
+      "required": [
+        "quote"
+      ],
+      "title": "GroundedCondition",
+      "type": "object"
+    },
+    "SourceWeightMeta": {
+      "description": "Domain-agnostic trust, provenance, and freshness metadata forwarded downstream.",
+      "properties": {
+        "source_id": {
+          "minLength": 1,
+          "title": "Source Id",
+          "type": "string"
+        },
+        "tier": {
+          "default": "unknown",
+          "enum": [
+            "T1",
+            "T1_5",
+            "T2",
+            "unknown"
+          ],
+          "title": "Tier",
+          "type": "string"
+        },
+        "owner_entity_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Owner Entity Id"
+        },
+        "publisher": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Publisher"
+        },
+        "original_source_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Original Source Id"
+        },
+        "reprint_of": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reprint Of"
+        },
+        "tier_rationale": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tier Rationale"
+        },
+        "registry_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Registry Version"
+        },
+        "update_cadence_hint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Update Cadence Hint"
+        },
+        "consecutive_failures": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Consecutive Failures",
+          "type": "integer"
+        },
+        "domain_tags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Domain Tags",
+          "type": "array"
+        }
+      },
+      "required": [
+        "source_id"
+      ],
+      "title": "SourceWeightMeta",
+      "type": "object"
+    },
+    "TemporalAnchor": {
+      "description": "Preserves verbatim temporal string, precision, timezone, and provenance basis.",
+      "properties": {
+        "raw_value": {
+          "minLength": 1,
+          "title": "Raw Value",
+          "type": "string"
+        },
+        "normalized_iso": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Normalized Iso"
+        },
+        "precision": {
+          "default": "unknown",
+          "enum": [
+            "year",
+            "month",
+            "day",
+            "second",
+            "unknown"
+          ],
+          "title": "Precision",
+          "type": "string"
+        },
+        "timezone": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timezone"
+        },
+        "basis": {
+          "default": "",
+          "title": "Basis",
+          "type": "string"
+        }
+      },
+      "required": [
+        "raw_value"
+      ],
+      "title": "TemporalAnchor",
+      "type": "object"
+    }
+  },
+  "description": "Immutable append-only record written to data/streams/<topic_id>/YYYY-MM.jsonl.",
+  "properties": {
+    "schema_version": {
+      "default": "v2",
+      "enum": [
+        "v1",
+        "v2"
+      ],
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "producer_id": {
+      "default": "delta-argus",
+      "minLength": 1,
+      "title": "Producer Id",
+      "type": "string"
+    },
+    "run_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Run Id"
+    },
+    "event_id": {
+      "minLength": 1,
+      "title": "Event Id",
+      "type": "string"
+    },
+    "topic_id": {
+      "minLength": 1,
+      "title": "Topic Id",
+      "type": "string"
+    },
+    "source_id": {
+      "minLength": 1,
+      "title": "Source Id",
+      "type": "string"
+    },
+    "item_key": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Item Key"
+    },
+    "identity_kind": {
+      "default": "stable",
+      "enum": [
+        "stable",
+        "provisional"
+      ],
+      "title": "Identity Kind",
+      "type": "string"
+    },
+    "identity_version": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Identity Version"
+    },
+    "migrated_from_item_key": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Migrated From Item Key"
+    },
+    "revision": {
+      "default": 1,
+      "minimum": 1,
+      "title": "Revision",
+      "type": "integer"
+    },
+    "previous_event_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Previous Event Id"
+    },
+    "sequence_no": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Sequence No"
+    },
+    "fetcher_version": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Fetcher Version"
+    },
+    "contract_version": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Contract Version"
+    },
+    "url": {
+      "minLength": 1,
+      "title": "Url",
+      "type": "string"
+    },
+    "canonical_hash": {
+      "minLength": 16,
+      "title": "Canonical Hash",
+      "type": "string"
+    },
+    "fetched_at": {
+      "format": "date-time",
+      "title": "Fetched At",
+      "type": "string"
+    },
+    "published_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Published At"
+    },
+    "published_time": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TemporalAnchor"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "effective_time": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TemporalAnchor"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "backfill_reason": {
+      "anyOf": [
+        {
+          "enum": [
+            "first-import",
+            "stale-on-discovery",
+            "manual-backfill"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Backfill Reason"
+    },
+    "active_tier": {
+      "$ref": "#/$defs/AcquisitionTier"
+    },
+    "observation_status": {
+      "default": "full_snapshot",
+      "enum": [
+        "full_snapshot",
+        "partial_list",
+        "source_withdrawn",
+        "fetch_failed",
+        "unchanged",
+        "dead_page_404"
+      ],
+      "title": "Observation Status",
+      "type": "string"
+    },
+    "line_diff": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Line Diff"
+    },
+    "payload": {
+      "additionalProperties": true,
+      "title": "Payload",
+      "type": "object"
+    },
+    "field_states": {
+      "additionalProperties": {
+        "$ref": "#/$defs/FieldObservationState"
+      },
+      "title": "Field States",
+      "type": "object"
+    },
+    "artifact_ref": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "field_provenance": {
+      "items": {
+        "$ref": "#/$defs/FieldProvenance"
+      },
+      "title": "Field Provenance",
+      "type": "array"
+    },
+    "claims": {
+      "items": {
+        "$ref": "#/$defs/AtomicClaim"
+      },
+      "title": "Claims",
+      "type": "array"
+    },
+    "source_meta": {
+      "$ref": "#/$defs/SourceWeightMeta"
+    },
+    "cadence_meta": {
+      "$ref": "#/$defs/CadenceMeta"
+    }
+  },
+  "required": [
+    "event_id",
+    "topic_id",
+    "source_id",
+    "url",
+    "canonical_hash",
+    "fetched_at",
+    "active_tier",
+    "source_meta"
+  ],
+  "title": "SnapshotEvent",
+  "type": "object",
+  "$id": "https://deltaargus.local/schemas/snapshot_event.v2.schema.json"
+}

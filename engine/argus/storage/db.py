@@ -74,6 +74,10 @@ CREATE TABLE IF NOT EXISTS snapshot_index (
     last_text TEXT NOT NULL,
     first_seen_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1,
+    last_event_id TEXT,
+    identity_kind TEXT NOT NULL DEFAULT 'stable',
+    last_seen_run_id TEXT,
     PRIMARY KEY (topic_id, item_key)
 );
 
@@ -115,11 +119,113 @@ CREATE TABLE IF NOT EXISTS subscription_cooldowns (
     last_triggered_at TEXT NOT NULL,
     PRIMARY KEY (project_id, topic_id)
 );
+
+CREATE TABLE IF NOT EXISTS http_cache (
+    scope_key TEXT NOT NULL,
+    url TEXT NOT NULL,
+    etag TEXT,
+    last_modified TEXT,
+    status_code INTEGER,
+    headers_json TEXT,
+    body_blob BLOB,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (scope_key, url)
+);
+
+CREATE TABLE IF NOT EXISTS external_signals (
+    signal_id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    topic_id TEXT,
+    action TEXT NOT NULL,
+    ticket_id TEXT,
+    payload_json TEXT NOT NULL,
+    received_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS stream_outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    topic_id TEXT NOT NULL,
+    partition_key TEXT NOT NULL,
+    sequence_no INTEGER NOT NULL,
+    event_id TEXT NOT NULL UNIQUE,
+    item_key TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    canonical_hash TEXT NOT NULL,
+    event_json TEXT NOT NULL,
+    delivered_at TEXT,
+    delivery_attempts INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    UNIQUE(topic_id, partition_key, sequence_no)
+);
+
+CREATE INDEX IF NOT EXISTS idx_stream_outbox_pending
+    ON stream_outbox(topic_id, delivered_at, sequence_no);
+
+CREATE TABLE IF NOT EXISTS run_receipts (
+    run_id TEXT PRIMARY KEY,
+    topic_id TEXT NOT NULL,
+    producer_id TEXT NOT NULL,
+    observed_at TEXT NOT NULL,
+    observation_status TEXT NOT NULL,
+    fetched_count INTEGER NOT NULL DEFAULT 0,
+    created_count INTEGER NOT NULL DEFAULT 0,
+    updated_count INTEGER NOT NULL DEFAULT 0,
+    unchanged_count INTEGER NOT NULL DEFAULT 0,
+    skipped_304 INTEGER NOT NULL DEFAULT 0,
+    receipt_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_run_receipts_topic_time
+    ON run_receipts(topic_id, observed_at);
+
+CREATE TABLE IF NOT EXISTS artifacts (
+    artifact_id TEXT PRIMARY KEY,
+    sha256 TEXT NOT NULL,
+    storage_uri TEXT,
+    media_type TEXT NOT NULL,
+    byte_length INTEGER NOT NULL,
+    access_scope TEXT NOT NULL,
+    retention_policy TEXT NOT NULL,
+    verifiable INTEGER NOT NULL DEFAULT 1,
+    unverifiable_reason TEXT,
+    source_url TEXT NOT NULL,
+    captured_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS gap_governance (
+    gap_fingerprint TEXT PRIMARY KEY,
+    gap_id TEXT NOT NULL,
+    scope_key TEXT NOT NULL,
+    question TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    cumulative_cost_usd REAL NOT NULL DEFAULT 0.0,
+    last_attempt_at TEXT NOT NULL,
+    cooldown_until TEXT,
+    last_ticket_id TEXT,
+    last_outcome TEXT,
+    no_progress_streak INTEGER NOT NULL DEFAULT 0
+);
 """
 
 
+async def _ensure_snapshot_index_columns(conn: aiosqlite.Connection) -> None:
+    """Safely add V2 revision-chain columns to pre-existing SQLite databases."""
+    async with conn.execute("PRAGMA table_info(snapshot_index)") as cur:
+        cols = {str(row["name"]) for row in await cur.fetchall()}
+    migrations = (
+        ("revision", "INTEGER NOT NULL DEFAULT 1"),
+        ("last_event_id", "TEXT"),
+        ("identity_kind", "TEXT NOT NULL DEFAULT 'stable'"),
+        ("last_seen_run_id", "TEXT"),
+    )
+    for col_name, col_def in migrations:
+        if col_name not in cols:
+            await conn.execute(f"ALTER TABLE snapshot_index ADD COLUMN {col_name} {col_def}")
+
+
 async def open_db(db_path: Path) -> aiosqlite.Connection:
-    """Open SQLite in WAL mode with foreign keys and ensure V1 schema exists."""
+    """Open SQLite in WAL mode with foreign keys and ensure V1/V2 schema exists."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = await aiosqlite.connect(db_path)
     conn.row_factory = aiosqlite.Row
@@ -127,5 +233,6 @@ async def open_db(db_path: Path) -> aiosqlite.Connection:
     await conn.execute("PRAGMA foreign_keys=ON;")
     await conn.execute("PRAGMA busy_timeout=5000;")
     await conn.executescript(SCHEMA_SQL)
+    await _ensure_snapshot_index_columns(conn)
     await conn.commit()
     return conn

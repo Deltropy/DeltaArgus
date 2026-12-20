@@ -2,15 +2,18 @@
 
 **通用型自适应调研引擎（Acquisition & Orchestration Layer）**——由 Agent 自主维护的「快慢双环动态工作流 + 三阶段发散侦察收敛 + L0–L3 自适应采集路由 + 2-Hop 因果联查 + OpenClaw 分层过程性记忆」，与外部长期重型知识库 / RAG（如 WorldRAG）及决策系统通过 Append-Only JSONL 事件流彻底解耦。
 
+下一阶段见 [Argus → DeltaWorld 路线图](ROADMAP.md)。其中区分现有实现、拟议字段和联调验收条件。
+
 ## 核心架构特性
 
 - **消费侧三阶段发散引擎（`ProjectArchitect`）**：拿到宽泛自然语言目标后，不盲猜下游网页，而是执行 **Stage 1 四轴发散（上游账本 / 制度编码 / 非对称杠杆 / 对抗性排雷）→ Stage 2 实时 L1 侦察 + 自动 Open-API 探针 → Stage 3 因果拓扑收敛**，输出零幻觉 URL 溯源的 `Project`、`Topic`、`STRATEGY.md` 与 `RECON.md`。
-- **快慢双环分离 + 2-Hop 实体联查**：
-  - **快环（零 LLM 成本）**：确定性执行沉淀的 `fetcher.py` 脚本，支持 `upstream_topic_id` 上游流自动注入（Hop 1 注册库 → Hop 2 实体富化），按规范化哈希与 Line Diff 精准唤醒下游订阅。
-  - **慢环（`TopicEngineer` 7 态状态机）**：仅在冷启动建源（`TOPIC_CREATE`）、增量扩展（`TOPIC_EXTEND`）或失效自愈（`TOPIC_HEAL`）时唤醒，串行 Per-Topic Actor 加锁、AST 静态审查、确定性 Schema 契约锁、防硬编码兜底门禁、Soft-404 / 字典字符串泄漏拦截，通过后 Git 原子提交，失败全量回滚。
-- **按需多引擎搜索与采集路由（L0a–L3）**：
-  - **统一按需 `SearchRouter`**：主路 Tavily → 零 Key Exa 容灾；AI/科技/公众号/X 脉搏自动叠加 **AIHOT 官方 JSON API（零 Key）**；X/Twitter 实时搜索与 X Article 长文按需路由至 **SocialData**（带 `search`/`lookup` 分桶 5xx 风暴熔断）。
-  - **L0–L3 分层采集**：内置 Fake-200 分类器（`captcha` / `waf` / `login_redirect` / `geo_block` / `spa_shell` / 浏览器壳页）、Native Markdown 协商、Next.js RSC Flight 抽取、**Firecrawl ↔ Jina Reader 自动容灾**与可选 `Patchright` L3 浏览器抓包降维。
+- **快慢双环分离 + 2-Hop 实体联查 + 独立子进程沙盒**：
+  - **快环（零 LLM 成本）**：在剥离宿主机密钥、30s 硬超时与内存护栏的独立子进程沙盒中执行 `fetcher.py`，内置 SQLite 持久化 HTTP 304 零流量缓存、确定性 `AtomicClaim` 原文子串校验、受控原件留存（`ArtifactStore` + JSON Pointer/文本区间溯源 + 四态缺失语义）、SQLite 同事务 Outbox 投递与 `upstream_topic_id` 共键 2-Hop 联查。
+  - **慢环（`TopicEngineer` 7 态状态机）**：支持 `RECIPES.md` 域名配方读写闭环与 30 天降维冷却、`downgrade-scan` 定期降维巡检、DeltaWorld 知识缺口去重/冷却/预算治理（`requester.kind="delta_world"`）与人工介入断点恢复（`list-tickets` / `resume-ticket`）。
+- **按需多引擎搜索、健康度自学习路由与常驻守护**：
+  - **Capability Registry 自适应选路**：动态加载 `capabilities.yaml`（含 `aihot_api` / `jina_reader` / `socialdata_x`），按历史成功率 EMA、覆盖域、成本与延迟动态排序并写回健康度。
+  - **L0–L3 分层采集**：L0a `httpx` + L0b `curl_cffi` 真 TLS JA3/JA4 指纹拟真 + L1 多引擎 `SearchRouter` + L2 Firecrawl ↔ Jina 容灾 + L3 `PatchrightXhrSniffer` 抓包探路。
+  - **混合触发守护（`argus daemon`）**：按各 Topic `schedule_cron` 常驻调度，并提供 `argus dispatch-signal` 与本地异步 HTTP Webhook（`/v1/signals`、`/v1/tickets`、`/health`）承接 DeltaWorld 知识缺口与 DeltaCassandra VoI 反向补采。
 - **生产级治理与安全护栏**：
   - 付费请求幂等回执账本（`PaidReceiptLedger`）与滚动预算熔断（崩溃零重复计费）；
   - 信源 90 天自身中位节奏静默检测与 5 类故障分诊；
@@ -22,20 +25,21 @@
 DeltaArgus/
 ├── docs/
 │   ├── ARCHITECTURE.md              # V1 完整工程设计规格与 ADRs
-│   └── ECOSYSTEM_CONTRACTS.md       # Argus ↔ WorldRAG ↔ Decision-System 三层边界契约备忘
+│   ├── ECOSYSTEM_CONTRACTS.md       # Argus ↔ WorldRAG ↔ Decision-System 三层边界契约备忘
+│   └── schemas/                     # V1/V2 标准化 JSON Schema 与脱敏样例
 ├── engine/                          # 【核心引擎，Agent 只读】
 │   └── argus/
-│       ├── contracts.py             # 全系统 Pydantic v2 核心数据契约（含 2-Hop 与 disqualifiers）
-│       ├── cli.py                   # CLI 入口（onboard-project / create-topic / extend-topic / run-topic 等）
-│       ├── fast_loop/               # 确定性执行器、Diff 引擎、事件总线、90 天静默健康检测
-│       ├── slow_loop/               # ProjectArchitect、Per-Topic Actor、工单队列、7 态状态机、Memory Curator
+│       ├── contracts.py             # 全系统 Pydantic v2 核心数据契约（V1/V2、ExternalSignal、ArtifactRef 等）
+│       ├── cli.py                   # CLI 入口（run-topic / daemon / dispatch-signal / downgrade-scan / replay-stream / verify-artifact 等）
+│       ├── fast_loop/               # 确定性执行器、Diff/Claim/溯源、事件总线、Cron 守护、降维巡检、90 天健康检测
+│       ├── slow_loop/               # ProjectArchitect、Per-Topic Actor、工单队列、7 态状态机、缺口治理、Memory Curator
 │       ├── providers/               # DeepSeek LLM、Tavily、Exa Keyless、Firecrawl、Jina、SocialData、AIHOT、SearchRouter
-│       ├── routing/                 # L0a–L3 适配器、Fake-200 分类、SSRF 防护、Live Prober
-│       ├── sandbox/                 # AST 审查、防硬编码门禁、Schema/Soft-404/字典泄漏校验、Git 原子操作
-│       ├── storage/                 # SQLite WAL、付费回执账本、Append-Only JSONL 流
-│       └── eval/                    # ArgusBench 双分母离线评测框架
+│       ├── routing/                 # L0a/L0b(curl_cffi)–L3(Patchright)、Fake-200 分类、SSRF、RECIPES、能力与来源注册表
+│       ├── sandbox/                 # AST 审查、独立子进程沙盒(worker/subprocess_runner)、防硬编码与 Schema 校验、Git 原子操作
+│       ├── storage/                 # SQLite WAL、Outbox/分区恢复双读、受控原件存储、HTTP 304 缓存、付费回执账本
+│       └── eval/                    # ArgusBench 双分母与 V2 完整交付/原件可定位离线评测框架
 ├── workspace/                       # 【Git 版本化自维护工作区】
-│   ├── registry/capabilities.yaml   # L0–L3 工具能力注册表
+│   ├── registry/                    # capabilities.yaml（能力健康度）与 sources.yaml（来源/转载链/等级治理）
 │   ├── memory/                      # OpenClaw 分层过程性记忆（SOURCES/STRATEGIES/RECIPES/runs）
 │   ├── topics/                      # 生产者（已跨德/澳/美三领域实跑验证：Arbeitnow / ARC API / ClinicalTrials v2 / DOJ 28 CFR 202 等）
 │   ├── projects/                    # 消费者订阅与策略拆解（含 STRATEGY.md 与 RECON.md）
@@ -63,10 +67,20 @@ uv run python -m argus onboard-project "你的宽泛调研目标与个人约束"
 uv run python -m argus create-topic <topic_id>
 uv run python -m argus extend-topic <topic_id> "补充过滤或富化要求"
 
-# 5. 快循环：零 LLM 成本确定性增量采集并写入 Append-Only JSONL
+# 5. 快循环：零 LLM 成本确定性增量采集（子进程沙盒 + HTTP 304 + V2 Outbox & 原件溯源）
 uv run python -m argus run-topic <topic_id>
 
-# 6. 运行全套质量门禁
+# 6. 常驻调度、外部信号触发、降维巡检、工单恢复与流回放/原件核验
+uv run python -m argus daemon --webhook-port 8787
+uv run python -m argus dispatch-signal --source delta_world --kind knowledge_gap --topic-id <topic_id> --gap-id gap_01 --query "补充缺失指标"
+uv run python -m argus downgrade-scan --dry-run
+uv run python -m argus list-tickets --status suspended
+uv run python -m argus resume-ticket <ticket_id> --note "已人工完成登录/验证" --execute
+uv run python -m argus flush-outbox
+uv run python -m argus replay-stream <topic_id> --redeliver-gaps
+uv run python -m argus verify-artifact <topic_id> <event_id> <field_name> --scopes public,internal
+
+# 7. 运行全套质量门禁
 uv run ruff check && uv run mypy engine && uv run pytest -q
 ```
 

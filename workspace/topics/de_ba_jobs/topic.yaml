@@ -5,6 +5,8 @@ status: draft
 active_tier: L0a
 downgrade_feasible: null
 schedule_cron: "0 */6 * * *"
+identity_fields: ["refnr"]
+identity_version: idv1
 scope:
   region: DE
   languages: ["de", "en"]

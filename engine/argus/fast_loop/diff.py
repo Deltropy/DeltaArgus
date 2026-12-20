@@ -4,13 +4,26 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import json
 import re
 import unicodedata
+from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from typing import Any
+from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
 
-from argus.contracts import AtomicClaim, GroundedCondition
+from argus.contracts import (
+    AtomicClaim,
+    FieldContract,
+    FieldObservationState,
+    FieldProvenance,
+    GroundedCondition,
+    TemporalAnchor,
+    TopicConfig,
+)
 from argus.routing.classifier import HTML_DOC_RE, collapse_ws
 
 _MAX_CANONICAL_CHARS = 200_000
@@ -186,3 +199,588 @@ def verify_grounded_claim(claim: AtomicClaim, source_text: str) -> AtomicClaim |
         if q and q in haystack:
             grounded_conditions.append(GroundedCondition(quote=q))
     return claim.model_copy(update={"evidence_quote": evidence, "conditions": grounded_conditions})
+
+
+_SUBJECT_KEYS = (
+    "title",
+    "program_name",
+    "name",
+    "rule_identifier",
+    "grant_id",
+    "institution",
+    "company_name",
+    "site_name",
+)
+_EFFECTIVE_DATE_KEYS = (
+    "effective_date",
+    "effective_at",
+    "published_at",
+    "application_deadline",
+    "deadline",
+    "start_date",
+    "created_at",
+)
+_PROSE_CONDITION_KEYS = (
+    "summary",
+    "description",
+    "eligibility",
+    "tuition_info",
+    "language_requirements",
+    "conditions",
+    "requirements",
+    "notes",
+)
+_SKIP_PREDICATE_KEYS = frozenset(
+    {"url", "detail_url", "link", "summary", "description", "raw_html", "markdown", "event_id"}
+)
+_CONDITION_SIGNAL_RE = re.compile(
+    r"(?:\b(?:if|only|must|require[sd]?|eligible|eligibility|international|domestic|prohibited|"
+    r"restricted|deadline|minimum|maximum|per annum|aud|eur|usd|cfr|visa|citizenship|tuition|stipend)\b|"
+    r"§|仅限|必须|截止|条件|适用|禁止|限制|要求|奖学金|学费)",
+    re.IGNORECASE,
+)
+_CLAUSE_SPLIT_RE = re.compile(r"(?<=[.!?。；;])\s+|\n+")
+
+
+def _stringify_claim_value(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, str):
+        return collapse_ws(value)
+    if isinstance(value, list):
+        parts = [_stringify_claim_value(v) for v in value[:6]]
+        return ", ".join(p for p in parts if p)
+    return ""
+
+
+def _extract_verbatim_conditions(
+    record: Mapping[str, Any],
+    haystack: str,
+) -> list[GroundedCondition]:
+    found: list[GroundedCondition] = []
+    seen: set[str] = set()
+    for key in _PROSE_CONDITION_KEYS:
+        raw_val = record.get(key)
+        if not isinstance(raw_val, str) or not raw_val.strip():
+            continue
+        for clause in _CLAUSE_SPLIT_RE.split(raw_val):
+            cleaned = collapse_ws(clause)
+            if len(cleaned) < 12 or len(cleaned) > 380:
+                continue
+            if not _CONDITION_SIGNAL_RE.search(cleaned):
+                continue
+            if cleaned in seen or cleaned not in haystack:
+                continue
+            seen.add(cleaned)
+            found.append(GroundedCondition(quote=cleaned))
+            if len(found) >= 4:
+                return found
+    return found
+
+
+def _find_evidence_quote(
+    key: str,
+    val_str: str,
+    source_lines: list[str],
+    prose_clauses: list[str],
+) -> str | None:
+    val_lower = val_str.lower()
+    if len(val_str) >= 3:
+        for clause in prose_clauses:
+            if val_lower in clause.lower() and 12 <= len(clause) <= 550:
+                return clause
+
+    key_marker = f'"{key}":'
+    for line in source_lines:
+        if key_marker in line:
+            cleaned = collapse_ws(line)
+            if cleaned and len(cleaned) <= 580:
+                return cleaned
+            if cleaned:
+                return cleaned[:580]
+
+    if val_str and len(val_str) <= 580:
+        return val_str
+    return None
+
+
+def extract_grounded_claims(
+    record: Mapping[str, Any],
+    *,
+    topic: TopicConfig,
+    source_text: str,
+    raw_artifact_text: str | None = None,
+    raw_artifact_id: str | None = None,
+    max_claims: int = 8,
+) -> list[AtomicClaim]:
+    """Deterministically extract verbatim-verified AtomicClaims from a structured snapshot record.
+
+    Every emitted claim and condition is passed through `verify_grounded_claim()`.
+    Marks `grounded_in="raw_artifact"` with exact character offsets ONLY when the quote appears
+    verbatim inside `raw_artifact_text`; otherwise marks `grounded_in="derived_payload"`.
+    """
+    haystack = collapse_ws(source_text)
+    if not haystack or not record:
+        return []
+    raw_haystack = collapse_ws(raw_artifact_text) if raw_artifact_text else ""
+
+    subject_key: str | None = None
+    subject = ""
+    for candidate_key in (*_SUBJECT_KEYS, topic.required_schema[0].name):
+        val = record.get(candidate_key)
+        if isinstance(val, str) and collapse_ws(val):
+            subject_key = candidate_key
+            subject = collapse_ws(val)[:120]
+            break
+    if not subject:
+        subject = collapse_ws(topic.name)[:120] or topic.topic_id[:120]
+
+    effective_at: str | None = None
+    for date_key in _EFFECTIVE_DATE_KEYS:
+        val = record.get(date_key)
+        if isinstance(val, str) and collapse_ws(val):
+            effective_at = collapse_ws(val)[:64]
+            break
+
+    conditions = _extract_verbatim_conditions(record, haystack)
+    source_lines = source_text.splitlines()
+    prose_clauses: list[str] = []
+    for pkey in _PROSE_CONDITION_KEYS:
+        pval = record.get(pkey)
+        if isinstance(pval, str) and pval.strip():
+            for clause in _CLAUSE_SPLIT_RE.split(pval):
+                cleaned = collapse_ws(clause)
+                if cleaned and cleaned in haystack:
+                    prose_clauses.append(cleaned)
+
+    ordered_keys: list[str] = []
+    for field in topic.required_schema:
+        if field.name in record and field.name not in ordered_keys:
+            ordered_keys.append(field.name)
+    for k in record:
+        if k not in ordered_keys:
+            ordered_keys.append(k)
+
+    def _locate_in_raw(quote: str, fallback_val: str) -> tuple[bool, int | None, int | None, str]:
+        if not raw_artifact_text:
+            return False, None, None, quote
+        idx = raw_artifact_text.find(quote)
+        if idx >= 0:
+            return True, idx, idx + len(quote), quote
+        if fallback_val and len(fallback_val) >= 3:
+            idx2 = raw_artifact_text.find(fallback_val)
+            if idx2 >= 0:
+                return True, idx2, idx2 + len(fallback_val), fallback_val
+        if quote in raw_haystack:
+            return True, None, None, quote
+        return False, None, None, quote
+
+    claims: list[AtomicClaim] = []
+    seen_triples: set[tuple[str, str, str]] = set()
+
+    for key in ordered_keys:
+        if key in _SKIP_PREDICATE_KEYS or key == subject_key or key.startswith("_"):
+            continue
+        val_str = _stringify_claim_value(record.get(key))
+        if not val_str:
+            continue
+        obj_value = val_str[:300]
+        predicate = collapse_ws(key)[:120]
+        triple = (subject, predicate, obj_value)
+        if triple in seen_triples:
+            continue
+
+        evidence = _find_evidence_quote(key, val_str, source_lines, prose_clauses)
+        if not evidence:
+            continue
+
+        in_raw, c_start, c_end, raw_quote = _locate_in_raw(evidence, val_str)
+        candidate = AtomicClaim(
+            subject=subject,
+            predicate=predicate,
+            object_value=obj_value,
+            effective_at=effective_at,
+            evidence_quote=(raw_quote if in_raw else evidence)[:600],
+            conditions=conditions,
+            grounded_in="raw_artifact" if in_raw else "derived_payload",
+            artifact_id=raw_artifact_id if in_raw else None,
+            char_start=c_start if in_raw else None,
+            char_end=c_end if in_raw else None,
+            is_summary_or_inference=False,
+        )
+        verify_against = raw_artifact_text if (in_raw and raw_artifact_text) else source_text
+        verified = verify_grounded_claim(candidate, verify_against)
+        if verified is None and in_raw:
+            # Fallback honestly to derived_payload grounding if normalized whitespace differed.
+            fallback_cand = candidate.model_copy(
+                update={
+                    "evidence_quote": evidence[:600],
+                    "grounded_in": "derived_payload",
+                    "artifact_id": None,
+                    "char_start": None,
+                    "char_end": None,
+                }
+            )
+            verified = verify_grounded_claim(fallback_cand, source_text)
+        if verified is not None:
+            seen_triples.add(triple)
+            claims.append(verified)
+            if len(claims) >= max_claims:
+                break
+
+    if not claims and subject_key is not None:
+        evidence = _find_evidence_quote(subject_key, subject, source_lines, prose_clauses)
+        if evidence:
+            in_raw, c_start, c_end, raw_quote = _locate_in_raw(evidence, subject)
+            fallback = AtomicClaim(
+                subject=topic.name[:120],
+                predicate=subject_key[:120],
+                object_value=subject[:300],
+                effective_at=effective_at,
+                evidence_quote=(raw_quote if in_raw else evidence)[:600],
+                conditions=conditions,
+                grounded_in="raw_artifact" if in_raw else "derived_payload",
+                artifact_id=raw_artifact_id if in_raw else None,
+                char_start=c_start if in_raw else None,
+                char_end=c_end if in_raw else None,
+                is_summary_or_inference=False,
+            )
+            verified = verify_grounded_claim(
+                fallback, raw_artifact_text if (in_raw and raw_artifact_text) else source_text
+            )
+            if verified is not None:
+                claims.append(verified)
+
+    return claims
+
+
+_TZ_SUFFIX_RE = re.compile(r"(Z|[+-]\d{2}:?\d{2})$", re.IGNORECASE)
+_YEAR_ONLY_RE = re.compile(r"^\d{4}$")
+_YEAR_MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def parse_temporal_anchor(value: Any, *, basis: str) -> TemporalAnchor | None:
+    """Parse a raw date/timestamp preserving verbatim value, precision, timezone, and provenance basis."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        tz_name = str(value.tzinfo) if value.tzinfo else "unspecified"
+        return TemporalAnchor(
+            raw_value=value.isoformat(),
+            normalized_iso=value.astimezone(UTC).isoformat() if value.tzinfo else value.isoformat(),
+            precision="second",
+            timezone=tz_name,
+            basis=basis,
+        )
+    if isinstance(value, date):
+        return TemporalAnchor(
+            raw_value=value.isoformat(),
+            normalized_iso=value.isoformat(),
+            precision="day",
+            timezone="unspecified",
+            basis=basis,
+        )
+    if not isinstance(value, str) or not value.strip():
+        return None
+
+    raw = value.strip()
+    if _YEAR_ONLY_RE.match(raw):
+        return TemporalAnchor(
+            raw_value=raw,
+            normalized_iso=raw,
+            precision="year",
+            timezone="unspecified",
+            basis=basis,
+        )
+    if _YEAR_MONTH_RE.match(raw):
+        return TemporalAnchor(
+            raw_value=raw,
+            normalized_iso=raw,
+            precision="month",
+            timezone="unspecified",
+            basis=basis,
+        )
+    if _ISO_DATE_RE.match(raw):
+        try:
+            date.fromisoformat(raw)
+            return TemporalAnchor(
+                raw_value=raw,
+                normalized_iso=raw,
+                precision="day",
+                timezone="unspecified",
+                basis=basis,
+            )
+        except ValueError:
+            pass
+
+    tz_match = _TZ_SUFFIX_RE.search(raw)
+    tz_str = "UTC" if (tz_match and tz_match.group(1).upper() == "Z") else (
+        tz_match.group(1) if tz_match else "unspecified"
+    )
+    iso_candidate = raw[:-1] + "+00:00" if raw.endswith(("Z", "z")) else raw
+    try:
+        dt = datetime.fromisoformat(iso_candidate)
+        return TemporalAnchor(
+            raw_value=raw,
+            normalized_iso=dt.isoformat(),
+            precision="second",
+            timezone=tz_str,
+            basis=basis,
+        )
+    except ValueError:
+        return TemporalAnchor(
+            raw_value=raw,
+            normalized_iso=None,
+            precision="unknown",
+            timezone=tz_str,
+            basis=basis,
+        )
+
+
+def _field_type_matches(value: Any, field: FieldContract) -> bool:
+    ftype = field.type
+    if ftype == "boolean":
+        return isinstance(value, bool)
+    if ftype == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if ftype == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if ftype == "string":
+        return isinstance(value, str) and bool(value.strip())
+    if ftype == "array":
+        return isinstance(value, list)
+    if ftype == "object":
+        return isinstance(value, dict)
+    if ftype == "url":
+        if not isinstance(value, str) or not value.strip():
+            return False
+        parts = urlsplit(value.strip())
+        return parts.scheme in ("http", "https") and bool(parts.hostname)
+    if ftype == "date":
+        anchor = parse_temporal_anchor(value, basis=f"payload.{field.name}")
+        return anchor is not None and anchor.normalized_iso is not None
+    return False
+
+
+def classify_field_states(
+    record: Mapping[str, Any],
+    topic: TopicConfig,
+) -> dict[str, FieldObservationState]:
+    """Explicitly distinguish present, explicit_false, not_provided, parse_failed, and explicitly_cleared."""
+    parse_errors_raw = record.get("_parse_errors")
+    parse_errors: Mapping[str, Any] = parse_errors_raw if isinstance(parse_errors_raw, Mapping) else {}
+    cleared_raw = record.get("_cleared_fields")
+    cleared_fields: set[str] = (
+        {str(x) for x in cleared_raw}
+        if isinstance(cleared_raw, (list, tuple, set, frozenset))
+        else set()
+    )
+
+    states: dict[str, FieldObservationState] = {}
+    for field in topic.required_schema:
+        name = field.name
+        if name in parse_errors:
+            states[name] = FieldObservationState(
+                state="parse_failed",
+                raw_value=record.get(name),
+                reason=str(parse_errors[name])[:200],
+            )
+            continue
+        if name in cleared_fields:
+            states[name] = FieldObservationState(
+                state="explicitly_cleared",
+                raw_value=record.get(name),
+                reason="source_marked_cleared",
+            )
+            continue
+        if name not in record or record[name] is None:
+            states[name] = FieldObservationState(state="not_provided")
+            continue
+
+        val = record[name]
+        if isinstance(val, bool) and val is False:
+            states[name] = FieldObservationState(state="explicit_false", raw_value=False)
+            continue
+        if (isinstance(val, str) and val == "") or (isinstance(val, list) and len(val) == 0):
+            states[name] = FieldObservationState(
+                state="explicitly_cleared",
+                raw_value=val,
+                reason="empty_value_present",
+            )
+            continue
+        if not _field_type_matches(val, field):
+            states[name] = FieldObservationState(
+                state="parse_failed",
+                raw_value=val,
+                reason=f"value_does_not_match_{field.type}",
+            )
+            continue
+        states[name] = FieldObservationState(state="present", raw_value=val)
+
+    return states
+
+
+def _escape_json_pointer_token(token: str) -> str:
+    return token.replace("~", "~0").replace("/", "~1")
+
+
+def _find_json_pointer_for_value(
+    doc: Any,
+    target_key: str,
+    target_value: Any,
+    *,
+    prefix: str = "",
+    depth: int = 0,
+) -> str | None:
+    """Locate an RFC 6901 JSON Pointer matching key+value (or scalar value) in a raw JSON response."""
+    if depth > 6:
+        return None
+    if isinstance(doc, dict):
+        # Prefer exact key match with matching scalar value.
+        if target_key in doc and doc[target_key] == target_value:
+            return f"{prefix}/{_escape_json_pointer_token(target_key)}"
+        for k, v in doc.items():
+            if isinstance(v, (str, int, float, bool)) and v == target_value and target_key.lower() in str(k).lower():
+                return f"{prefix}/{_escape_json_pointer_token(str(k))}"
+        for k, v in doc.items():
+            found = _find_json_pointer_for_value(
+                v,
+                target_key,
+                target_value,
+                prefix=f"{prefix}/{_escape_json_pointer_token(str(k))}",
+                depth=depth + 1,
+            )
+            if found is not None:
+                return found
+    elif isinstance(doc, list):
+        for idx, item in enumerate(doc[:200]):
+            found = _find_json_pointer_for_value(
+                item,
+                target_key,
+                target_value,
+                prefix=f"{prefix}/{idx}",
+                depth=depth + 1,
+            )
+            if found is not None:
+                return found
+    return None
+
+
+def _find_number_or_text_span(raw_text: str, value: Any) -> tuple[int, int] | None:
+    """Locate a scalar value (including formatted currency/thousands numbers) in raw artifact text."""
+    candidates: list[str] = []
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        candidates.extend([f"{value:,}", str(value)])
+    elif isinstance(value, float):
+        if value.is_integer():
+            iv = int(value)
+            candidates.extend([f"{iv:,}", str(iv)])
+        candidates.extend([f"{value:,.2f}", str(value)])
+    elif isinstance(value, str):
+        s = value.strip()
+        if len(s) >= 2:
+            candidates.append(s)
+
+    for needle in candidates:
+        idx = raw_text.find(needle)
+        if idx >= 0:
+            return idx, idx + len(needle)
+    return None
+
+
+def build_field_provenance(
+    record: Mapping[str, Any],
+    *,
+    topic: TopicConfig,
+    raw_artifact_text: str | None = None,
+    raw_artifact_id: str | None = None,
+    raw_digest: str | None = None,
+    raw_media_type: str | None = None,
+) -> list[FieldProvenance]:
+    """Build field-level provenance binding structured fields to JSON Pointers or raw text spans."""
+    provenance: list[FieldProvenance] = []
+    parsed_raw_json: Any = None
+    is_json_raw = bool(
+        raw_artifact_text
+        and (
+            (raw_media_type and "json" in raw_media_type.lower())
+            or raw_artifact_text.lstrip().startswith(("{", "["))
+        )
+    )
+    if is_json_raw and raw_artifact_text:
+        try:
+            parsed_raw_json = json.loads(raw_artifact_text)
+        except ValueError:
+            parsed_raw_json = None
+
+    text_version = f"sha256:{raw_digest[:16]}" if raw_digest else None
+
+    for field in topic.required_schema:
+        name = field.name
+        val = record.get(name)
+        if val is None or name.startswith("_"):
+            continue
+
+        if name in ("summary", "description"):
+            provenance.append(
+                FieldProvenance(
+                    field_name=name,
+                    source_layer="summary",
+                    artifact_id=raw_artifact_id,
+                    json_pointer=f"/{_escape_json_pointer_token(name)}",
+                    text_version=text_version,
+                    transform_steps=["derive_summary"],
+                )
+            )
+            continue
+
+        if parsed_raw_json is not None and raw_artifact_id:
+            ptr = _find_json_pointer_for_value(parsed_raw_json, name, val)
+            if ptr is not None:
+                provenance.append(
+                    FieldProvenance(
+                        field_name=name,
+                        source_layer="raw_artifact",
+                        artifact_id=raw_artifact_id,
+                        json_pointer=ptr,
+                        text_version=text_version,
+                        transform_steps=["http_get", "json_parse"],
+                    )
+                )
+                continue
+
+        if raw_artifact_text and raw_artifact_id:
+            span = _find_number_or_text_span(raw_artifact_text, val)
+            if span is not None:
+                provenance.append(
+                    FieldProvenance(
+                        field_name=name,
+                        source_layer="raw_artifact",
+                        artifact_id=raw_artifact_id,
+                        text_version=text_version,
+                        char_start=span[0],
+                        char_end=span[1],
+                        transform_steps=["http_get", "text_extract"],
+                    )
+                )
+                continue
+
+        provenance.append(
+            FieldProvenance(
+                field_name=name,
+                source_layer="derived_payload",
+                artifact_id=raw_artifact_id,
+                json_pointer=f"/{_escape_json_pointer_token(name)}",
+                text_version=text_version,
+                transform_steps=["fetcher_derive"],
+            )
+        )
+
+    return provenance

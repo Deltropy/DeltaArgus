@@ -1,0 +1,54 @@
+{
+  "$id": "https://deltaargus.local/schemas/snapshot_event.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SnapshotEventV1",
+  "description": "Legacy V1 outbound SnapshotEvent schema (no schema_version, item_key, or revision chain; read via V1 dual-read adapter without guessing predecessors).",
+  "type": "object",
+  "required": [
+    "event_id",
+    "topic_id",
+    "source_id",
+    "url",
+    "canonical_hash",
+    "fetched_at",
+    "active_tier",
+    "payload",
+    "source_meta"
+  ],
+  "properties": {
+    "event_id": { "type": "string", "minLength": 1 },
+    "topic_id": { "type": "string", "minLength": 1 },
+    "source_id": { "type": "string", "minLength": 1 },
+    "url": { "type": "string", "minLength": 1 },
+    "canonical_hash": { "type": "string", "minLength": 16 },
+    "fetched_at": { "type": "string", "format": "date-time" },
+    "published_at": { "type": ["string", "null"], "format": "date-time" },
+    "backfill_reason": {
+      "type": ["string", "null"],
+      "enum": ["first-import", "stale-on-discovery", "manual-backfill", null]
+    },
+    "active_tier": { "type": "string", "enum": ["L0a", "L0b", "L1", "L2", "L3"] },
+    "line_diff": { "type": ["string", "null"] },
+    "payload": { "type": "object" },
+    "claims": { "type": "array", "items": { "type": "object" } },
+    "source_meta": {
+      "type": "object",
+      "required": ["source_id", "tier"],
+      "properties": {
+        "source_id": { "type": "string" },
+        "tier": { "type": "string", "enum": ["T1", "T1_5", "T2"] },
+        "owner_entity_id": { "type": ["string", "null"] },
+        "update_cadence_hint": { "type": ["string", "null"] },
+        "consecutive_failures": { "type": "integer", "minimum": 0 },
+        "domain_tags": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "cadence_meta": {
+      "type": "object",
+      "properties": {
+        "regularity": { "type": "string", "enum": ["regular_interval", "irregular_event"] },
+        "expected_interval_sec": { "type": ["integer", "null"], "minimum": 1 }
+      }
+    }
+  }
+}

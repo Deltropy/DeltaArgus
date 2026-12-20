@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 
 
 @dataclass(frozen=True)
@@ -17,6 +17,8 @@ class SignalObservation:
     owner_entity_id: str | None = None
     signal_group_id: str | None = None
     community_author: str | None = None
+    original_source_id: str | None = None
+    reprint_of: str | None = None
 
 
 @dataclass(frozen=True)
@@ -38,7 +40,7 @@ class HeatScore:
 @dataclass(frozen=True)
 class EvidenceCandidate:
     item_id: str
-    source_tier: Literal["T1", "T1_5", "T2"]
+    source_tier: Literal["T1", "T1_5", "T2", "unknown"]
     owner_entity_id: str | None
     publisher_role: Literal["organization", "person"] | None
     fact_subjects: tuple[str, ...]
@@ -47,15 +49,28 @@ class EvidenceCandidate:
     published_at: datetime
 
 
-def participant_key_for(obs: SignalObservation) -> str:
-    """Collapse company/media-matrix channels into 1 actor while splitting multi-author community feeds."""
+def participant_key_for(
+    obs: SignalObservation,
+    *,
+    canonical_origin_fn: Any | None = None,
+) -> str:
+    """Collapse company channels and reprint chains into 1 actor while splitting multi-author community feeds."""
     if obs.community_author:
         return f"author:{obs.source_id}:{obs.community_author.strip().lower()}"
+    if obs.original_source_id or obs.reprint_of:
+        root = (obs.original_source_id or obs.reprint_of or obs.source_id).strip().lower()
+        if canonical_origin_fn is not None:
+            root = str(canonical_origin_fn(root)).strip().lower()
+        return f"source:{root}"
+    if canonical_origin_fn is not None:
+        resolved = str(canonical_origin_fn(obs.source_id)).strip().lower()
+        if resolved and resolved != obs.source_id.strip().lower():
+            return f"source:{resolved}"
     if obs.signal_group_id:
         return f"group:{obs.signal_group_id.strip().lower()}"
     if obs.owner_entity_id:
         return f"owner:{obs.owner_entity_id.strip().lower()}"
-    return f"source:{obs.source_id}"
+    return f"source:{obs.source_id.strip().lower()}"
 
 
 def behind_source_ids(clocks: Sequence[SourceClock], *, at: datetime, grace: bool = True) -> set[str]:
@@ -77,8 +92,9 @@ def compute_time_decayed_heat(
     window_hours: float = 48.0,
     half_life_hours: float = 24.0,
     trend_lookback_hours: float = 6.0,
+    canonical_origin_fn: Any | None = None,
 ) -> HeatScore:
-    """Compute independent-participant half-life decayed heat with clock-completeness trend guard."""
+    """Compute independent-participant half-life decayed heat with clock-completeness & reprint-chain guards."""
     behind = behind_sources or set()
     prev_at = at - timedelta(hours=trend_lookback_hours)
     now_from = at - timedelta(hours=window_hours)
@@ -87,7 +103,7 @@ def compute_time_decayed_heat(
     by_participant: dict[str, list[SignalObservation]] = {}
     for obs in observations:
         if prev_from < obs.observed_at <= at:
-            pkey = participant_key_for(obs)
+            pkey = participant_key_for(obs, canonical_origin_fn=canonical_origin_fn)
             by_participant.setdefault(pkey, []).append(obs)
 
     heat = 0.0
@@ -137,9 +153,11 @@ def compute_time_decayed_heat(
 
 
 def authority_rank(cand: EvidenceCandidate) -> int:
-    """Separate T1 first-party tier from verified subject-matching official accounts."""
+    """Separate T1 first-party tier from verified subject-matching official accounts; unknown ranks last."""
     if cand.source_tier == "T1":
         return 0
+    if cand.source_tier == "unknown":
+        return 4
     owner = cand.owner_entity_id.strip().lower() if cand.owner_entity_id else None
     subjects = {s.strip().lower() for s in cand.fact_subjects if s.strip()}
     if not owner or owner not in subjects:

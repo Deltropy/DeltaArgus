@@ -5,6 +5,9 @@ status: active
 active_tier: L0a
 downgrade_feasible: true
 schedule_cron: 0 */6 * * *
+identity_fields:
+- slug
+identity_version: idv1
 scope:
   region: DE
   languages:

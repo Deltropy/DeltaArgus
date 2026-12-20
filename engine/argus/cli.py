@@ -5,13 +5,25 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
+import uuid
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from argus.config import ArgusSettings
-from argus.contracts import TicketEnvelope, TicketPriority, TicketRequester, TicketType
+from argus.contracts import (
+    ExternalSignal,
+    TicketEnvelope,
+    TicketPhase,
+    TicketPriority,
+    TicketRequester,
+    TicketType,
+)
 from argus.eval.bench import evaluate_workspace_streams
+from argus.fast_loop.daemon import ArgusDaemon, dispatch_external_signal, run_daemon_tick
+from argus.fast_loop.downgrade import run_downgrade_scan
 from argus.fast_loop.event_bus import load_all_subscriptions
 from argus.fast_loop.runner import load_topic_config, run_topic_fast_loop
 from argus.fast_loop.scheduler import run_all_active_topics
@@ -24,18 +36,31 @@ from argus.providers.search import (
     TavilySearchClient,
 )
 from argus.providers.socialdata import SocialDataXClient
+from argus.routing.capabilities import CapabilityRegistry
 from argus.routing.http_client import GuardedHttpClient
 from argus.routing.live_prober import LiveProbeBackend
+from argus.routing.probe import PatchrightXhrSniffer
 from argus.slow_loop.mailbox import TicketMailbox
 from argus.slow_loop.memory_curator import promote_to_strategies
 from argus.slow_loop.project_architect import ProjectArchitect
 from argus.slow_loop.topic_engineer import TopicEngineer
+from argus.storage.artifacts import ArtifactAccessDeniedError, ArtifactStore
 from argus.storage.db import open_db
 from argus.storage.receipts import PaidReceiptLedger
-from argus.storage.streams import load_latest_payloads
+from argus.storage.stream_reader import read_partition_with_recovery, replay_current_state
+from argus.storage.streams import AppendOnlyStreamStore, load_latest_payloads
 
 
-def _build_search_router(settings: ArgusSettings, ledger: PaidReceiptLedger) -> SearchRouter:
+def _load_capability_registry(repo_root: Path) -> CapabilityRegistry:
+    return CapabilityRegistry.load(repo_root / "workspace" / "registry" / "capabilities.yaml")
+
+
+def _build_search_router(
+    settings: ArgusSettings,
+    ledger: PaidReceiptLedger,
+    *,
+    registry: CapabilityRegistry | None = None,
+) -> SearchRouter:
     tavily = TavilySearchClient(api_key=settings.tavily_api_key, ledger=ledger) if settings.tavily_api_key else None
     exa = ExaKeylessClient()
     aihot = AIHotSearchClient(base_url=settings.aihot_base_url)
@@ -48,7 +73,33 @@ def _build_search_router(settings: ArgusSettings, ledger: PaidReceiptLedger) -> 
         if settings.socialdata_api_key
         else None
     )
-    return SearchRouter(tavily=tavily, exa=exa, aihot=aihot, socialdata=socialdata)
+    return SearchRouter(
+        tavily=tavily,
+        exa=exa,
+        aihot=aihot,
+        socialdata=socialdata,
+        registry=registry,
+    )
+
+
+def _build_live_prober(
+    repo_root: Path,
+    *,
+    http_client: GuardedHttpClient,
+    search_router: SearchRouter,
+    firecrawl: FirecrawlScrapeClient | None,
+    jina: JinaReaderClient | None,
+    registry: CapabilityRegistry | None,
+) -> LiveProbeBackend:
+    sniffer = PatchrightXhrSniffer(user_data_dir=repo_root / "data" / "chrome_profile")
+    return LiveProbeBackend(
+        http_client=http_client,
+        tavily=search_router,
+        firecrawl=firecrawl,
+        jina=jina,
+        l3_sniffer=sniffer,
+        registry=registry,
+    )
 
 
 def _build_l2_clients(
@@ -227,7 +278,8 @@ async def _cmd_create_topic(
             model=settings.llm_model,
             ledger=ledger,
         )
-        search_router = _build_search_router(settings, ledger)
+        registry = _load_capability_registry(repo_root)
+        search_router = _build_search_router(settings, ledger, registry=registry)
         firecrawl, jina = _build_l2_clients(settings, ledger)
         http_client = GuardedHttpClient(l2_scraper=firecrawl, l2_fallback_scraper=jina)
         topic_cfg = load_topic_config(repo_root / "workspace", topic_id)
@@ -235,7 +287,14 @@ async def _cmd_create_topic(
             http_client.upstream_records = load_latest_payloads(
                 repo_root / "data" / "streams", topic_cfg.upstream_topic_id
             )
-        prober = LiveProbeBackend(http_client=http_client, tavily=search_router, firecrawl=firecrawl, jina=jina)
+        prober = _build_live_prober(
+            repo_root,
+            http_client=http_client,
+            search_router=search_router,
+            firecrawl=firecrawl,
+            jina=jina,
+            registry=registry,
+        )
         patcher = LLMPatchGenerator(llm)
         engineer = TopicEngineer(
             repo_root=repo_root,
@@ -298,7 +357,8 @@ async def _cmd_onboard_project(repo_root: Path, goal: str) -> int:
             model=settings.llm_model,
             ledger=ledger,
         )
-        search_router = _build_search_router(settings, ledger)
+        registry = _load_capability_registry(repo_root)
+        search_router = _build_search_router(settings, ledger, registry=registry)
         mailbox = TicketMailbox(db, tickets_archive_dir=repo_root / "workspace" / "tickets")
         architect = ProjectArchitect(
             workspace_root=repo_root / "workspace",
@@ -350,8 +410,16 @@ async def _cmd_run_all(repo_root: Path, *, auto_heal: bool = False) -> int:
                 model=settings.llm_model,
                 ledger=ledger,
             )
-            search_router = _build_search_router(settings, ledger)
-            prober = LiveProbeBackend(http_client=http_client, tavily=search_router, firecrawl=firecrawl, jina=jina)
+            registry = _load_capability_registry(repo_root)
+            search_router = _build_search_router(settings, ledger, registry=registry)
+            prober = _build_live_prober(
+                repo_root,
+                http_client=http_client,
+                search_router=search_router,
+                firecrawl=firecrawl,
+                jina=jina,
+                registry=registry,
+            )
             engineer = TopicEngineer(
                 repo_root=repo_root,
                 prober=prober,
@@ -401,6 +469,371 @@ async def _cmd_bench(repo_root: Path) -> int:
     return 0
 
 
+async def _cmd_downgrade_scan(repo_root: Path, *, execute: bool, dry_run: bool) -> int:
+    settings = ArgusSettings.from_env(repo_root)
+    db = await open_db(repo_root / "data" / "argus.db")
+    try:
+        ledger = PaidReceiptLedger(db)
+        registry = _load_capability_registry(repo_root)
+        firecrawl, jina = _build_l2_clients(settings, ledger)
+        http_client = GuardedHttpClient(l2_scraper=firecrawl, l2_fallback_scraper=jina)
+        mailbox = TicketMailbox(db, tickets_archive_dir=repo_root / "workspace" / "tickets")
+        engineer = None
+        if execute and settings.llm_api_key:
+            llm = OpenAICompatLLM(
+                base_url=settings.llm_base_url,
+                api_key=settings.llm_api_key,
+                model=settings.llm_model,
+                ledger=ledger,
+            )
+            search_router = _build_search_router(settings, ledger, registry=registry)
+            prober = _build_live_prober(
+                repo_root,
+                http_client=http_client,
+                search_router=search_router,
+                firecrawl=firecrawl,
+                jina=jina,
+                registry=registry,
+            )
+            engineer = TopicEngineer(
+                repo_root=repo_root,
+                prober=prober,
+                patcher=LLMPatchGenerator(llm),
+                http_client=http_client,
+            )
+        report = await run_downgrade_scan(
+            workspace_root=repo_root / "workspace",
+            http_client=http_client,
+            mailbox=mailbox,
+            engineer=engineer,
+            execute=execute,
+            dry_run=dry_run,
+        )
+        print(json.dumps(asdict(report), ensure_ascii=False, indent=2))
+        return 0
+    finally:
+        await db.close()
+
+
+async def _cmd_list_tickets(
+    repo_root: Path,
+    *,
+    status: str | None,
+    topic_id: str | None,
+    limit: int,
+) -> int:
+    db = await open_db(repo_root / "data" / "argus.db")
+    try:
+        mailbox = TicketMailbox(db, tickets_archive_dir=repo_root / "workspace" / "tickets")
+        tickets = await mailbox.list_tickets(status=status, topic_id=topic_id, limit=limit)
+        print(
+            json.dumps(
+                {"count": len(tickets), "tickets": [asdict(t) for t in tickets]},
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+    finally:
+        await db.close()
+
+
+async def _cmd_resume_ticket(
+    repo_root: Path,
+    *,
+    ticket_id: str,
+    note: str | None,
+    phase: str | None,
+    execute: bool,
+) -> int:
+    settings = ArgusSettings.from_env(repo_root)
+    db = await open_db(repo_root / "data" / "argus.db")
+    try:
+        mailbox = TicketMailbox(db, tickets_archive_dir=repo_root / "workspace" / "tickets")
+        override = TicketPhase(phase) if phase else None
+        resumed = await mailbox.resume_suspended(
+            ticket_id,
+            human_note=note,
+            override_phase=override,
+        )
+        if not resumed:
+            print(
+                json.dumps(
+                    {"ok": False, "ticket_id": ticket_id, "error": "Ticket not found or not in suspended state"},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+            return 1
+        if not execute:
+            print(
+                json.dumps(
+                    {"ok": True, "ticket_id": ticket_id, "status": "queued", "note": note, "phase": phase},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+            return 0
+        if not settings.llm_api_key:
+            raise RuntimeError("LLM_API_KEY is required in .env to execute resumed ticket")
+        claimed = await mailbox.claim_ticket(ticket_id)
+        if claimed is None:
+            print(
+                json.dumps(
+                    {"ok": False, "ticket_id": ticket_id, "error": "Ticket topic actor is busy or ticket not queued"},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+            return 1
+        ledger = PaidReceiptLedger(db)
+        registry = _load_capability_registry(repo_root)
+        llm = OpenAICompatLLM(
+            base_url=settings.llm_base_url,
+            api_key=settings.llm_api_key,
+            model=settings.llm_model,
+            ledger=ledger,
+        )
+        search_router = _build_search_router(settings, ledger, registry=registry)
+        firecrawl, jina = _build_l2_clients(settings, ledger)
+        http_client = GuardedHttpClient(l2_scraper=firecrawl, l2_fallback_scraper=jina)
+        prober = _build_live_prober(
+            repo_root,
+            http_client=http_client,
+            search_router=search_router,
+            firecrawl=firecrawl,
+            jina=jina,
+            registry=registry,
+        )
+        engineer = TopicEngineer(
+            repo_root=repo_root,
+            prober=prober,
+            patcher=LLMPatchGenerator(llm),
+            http_client=http_client,
+        )
+        receipt, cp = await engineer.execute_ticket(claimed.envelope, checkpoint=claimed.checkpoint)
+        await mailbox.settle(receipt, checkpoint=cp)
+        print(receipt.model_dump_json(indent=2))
+        return 0 if receipt.outcome.value == "READY" else 2
+    finally:
+        await db.close()
+
+
+async def _cmd_dispatch_signal(repo_root: Path, signal: ExternalSignal) -> int:
+    settings = ArgusSettings.from_env(repo_root)
+    db = await open_db(repo_root / "data" / "argus.db")
+    try:
+        ledger = PaidReceiptLedger(db)
+        firecrawl, jina = _build_l2_clients(settings, ledger)
+        http_client = GuardedHttpClient(l2_scraper=firecrawl, l2_fallback_scraper=jina)
+        mailbox = TicketMailbox(db, tickets_archive_dir=repo_root / "workspace" / "tickets")
+        res = await dispatch_external_signal(
+            signal,
+            workspace_root=repo_root / "workspace",
+            streams_root=repo_root / "data" / "streams",
+            db=db,
+            mailbox=mailbox,
+            http_client=http_client,
+        )
+        print(json.dumps(asdict(res), ensure_ascii=False, indent=2))
+        return 0 if res.action != "ignored" else 2
+    finally:
+        await db.close()
+
+
+async def _cmd_daemon(
+    repo_root: Path,
+    *,
+    poll_interval: float,
+    webhook_host: str,
+    webhook_port: int | None,
+    auto_heal: bool,
+    once: bool,
+) -> int:
+    settings = ArgusSettings.from_env(repo_root)
+    db = await open_db(repo_root / "data" / "argus.db")
+    try:
+        ledger = PaidReceiptLedger(db)
+        registry = _load_capability_registry(repo_root)
+        firecrawl, jina = _build_l2_clients(settings, ledger)
+        http_client = GuardedHttpClient(l2_scraper=firecrawl, l2_fallback_scraper=jina)
+        mailbox = TicketMailbox(db, tickets_archive_dir=repo_root / "workspace" / "tickets")
+        engineer = None
+        if auto_heal and settings.llm_api_key:
+            llm = OpenAICompatLLM(
+                base_url=settings.llm_base_url,
+                api_key=settings.llm_api_key,
+                model=settings.llm_model,
+                ledger=ledger,
+            )
+            search_router = _build_search_router(settings, ledger, registry=registry)
+            prober = _build_live_prober(
+                repo_root,
+                http_client=http_client,
+                search_router=search_router,
+                firecrawl=firecrawl,
+                jina=jina,
+                registry=registry,
+            )
+            engineer = TopicEngineer(
+                repo_root=repo_root,
+                prober=prober,
+                patcher=LLMPatchGenerator(llm),
+                http_client=http_client,
+            )
+
+        if once:
+            report = await run_daemon_tick(
+                workspace_root=repo_root / "workspace",
+                streams_root=repo_root / "data" / "streams",
+                db=db,
+                http_client=http_client,
+                mailbox=mailbox,
+                engineer=engineer,
+                auto_heal=auto_heal,
+            )
+            print(json.dumps(asdict(report), ensure_ascii=False, indent=2, default=str))
+            return 0 if report.failed == 0 else 2
+
+        daemon = ArgusDaemon(
+            workspace_root=repo_root / "workspace",
+            streams_root=repo_root / "data" / "streams",
+            db=db,
+            mailbox=mailbox,
+            http_client=http_client,
+            engineer=engineer,
+            auto_heal=auto_heal,
+            poll_interval_sec=poll_interval,
+            webhook_host=webhook_host,
+            webhook_port=webhook_port,
+            webhook_token=os.environ.get("ARGUS_WEBHOOK_TOKEN") or None,
+        )
+        await daemon.run_forever()
+        return 0
+    finally:
+        await db.close()
+
+
+async def _cmd_flush_outbox(repo_root: Path, *, topic_id: str | None) -> int:
+    db = await open_db(repo_root / "data" / "argus.db")
+    try:
+        store = AppendOnlyStreamStore(db, repo_root / "data" / "streams")
+        flushed = await store.flush_outbox(topic_id=topic_id)
+        print(json.dumps({"topic_id": topic_id, "flushed": flushed}, ensure_ascii=False, indent=2))
+        return 0
+    finally:
+        await db.close()
+
+
+async def _cmd_replay_stream(
+    repo_root: Path,
+    *,
+    topic_id: str,
+    quarantine_dir: Path | None,
+    redeliver_gaps: bool,
+) -> int:
+    streams_root = repo_root / "data" / "streams"
+    topic_dir = streams_root / topic_id
+    partitions = sorted(p for p in topic_dir.glob("*.jsonl")) if topic_dir.exists() else []
+
+    all_events = []
+    quarantined_total = 0
+    partition_conflicts = []
+    gaps_by_partition: dict[str, list[int]] = {}
+    tail_incomplete_parts: list[str] = []
+    seen_hashes: dict[str, str] = {}
+
+    for part in partitions:
+        res = read_partition_with_recovery(
+            part,
+            quarantine_dir=quarantine_dir,
+            seen_event_hashes=seen_hashes,
+        )
+        all_events.extend(res.events)
+        quarantined_total += len(res.quarantined)
+        partition_conflicts.extend(res.conflicts)
+        if res.missing_sequences:
+            gaps_by_partition[part.stem] = res.missing_sequences
+        if res.tail_incomplete:
+            tail_incomplete_parts.append(part.name)
+
+    redelivered = 0
+    if redeliver_gaps and gaps_by_partition:
+        db = await open_db(repo_root / "data" / "argus.db")
+        try:
+            store = AppendOnlyStreamStore(db, streams_root)
+            for pkey, seqs in gaps_by_partition.items():
+                redelivered += await store.redeliver_sequences(
+                    topic_id=topic_id,
+                    partition_key=pkey,
+                    sequences=seqs,
+                )
+        finally:
+            await db.close()
+
+    state, replay_conflicts = replay_current_state(all_events)
+    all_conflicts = [asdict(c) for c in (*partition_conflicts, *replay_conflicts)]
+    v1_count = sum(1 for e in all_events if e.schema_version == "v1")
+    v2_count = sum(1 for e in all_events if e.schema_version == "v2")
+    out = {
+        "topic_id": topic_id,
+        "partitions": len(partitions),
+        "events_read": len(all_events),
+        "v1_events": v1_count,
+        "v2_events": v2_count,
+        "replayed_keys": len(state),
+        "quarantined_lines": quarantined_total,
+        "tail_incomplete_partitions": tail_incomplete_parts,
+        "missing_sequences": gaps_by_partition,
+        "redelivered": redelivered,
+        "conflicts": all_conflicts,
+    }
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 2 if all_conflicts else 0
+
+
+async def _cmd_verify_artifact(
+    repo_root: Path,
+    *,
+    topic_id: str,
+    event_id: str,
+    field_name: str,
+    scopes: list[str],
+) -> int:
+    streams_root = repo_root / "data" / "streams"
+    topic_dir = streams_root / topic_id
+    target_event = None
+    if topic_dir.exists():
+        for part in sorted(topic_dir.glob("*.jsonl"), reverse=True):
+            res = read_partition_with_recovery(part)
+            for ev in res.events:
+                if ev.event_id == event_id:
+                    target_event = ev
+                    break
+            if target_event is not None:
+                break
+    if target_event is None:
+        print(json.dumps({"verified": False, "error": f"Event '{event_id}' not found in topic '{topic_id}'"}))
+        return 1
+
+    db = await open_db(repo_root / "data" / "argus.db")
+    try:
+        store = ArtifactStore(db, repo_root / "data" / "artifacts")
+        try:
+            loc = await store.locate_field_in_artifact(
+                target_event,
+                field_name,
+                consumer_scopes=set(scopes),
+            )
+        except ArtifactAccessDeniedError as exc:
+            print(json.dumps({"verified": False, "access_denied": True, "error": str(exc)}, ensure_ascii=False, indent=2))
+            return 3
+        print(json.dumps(asdict(loc), ensure_ascii=False, indent=2, default=str))
+        return 0 if loc.verified else 2
+    finally:
+        await db.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="argus", description="DeltaArgus Adaptive Research Engine CLI")
     parser.add_argument("--root", type=Path, default=_default_repo_root(), help="Repository root directory")
@@ -434,6 +867,60 @@ def main(argv: list[str] | None = None) -> int:
     p_mem.add_argument("--apply", action="store_true", help="Write promotions into workspace/memory/STRATEGIES.md")
 
     sub.add_parser("bench", help="Run zero-cost ArgusBench dual-denominator audit across all active workspace streams")
+
+    p_dg = sub.add_parser("downgrade-scan", help="Probe active L2/L3 topics for L0a/L0b downgrade viability honoring RECIPES.md cooldowns")
+    p_dg.add_argument("--execute", action="store_true", help="Execute enqueued downgrade tickets immediately via Topic Engineer")
+    p_dg.add_argument("--dry-run", action="store_true", help="Probe without writing cooldowns or enqueueing tickets")
+
+    p_lt = sub.add_parser("list-tickets", help="List tickets in the SQLite Actor mailbox (including suspended human-action checkpoints)")
+    p_lt.add_argument("--status", choices=["queued", "running", "ready", "suspended", "failed"], default=None)
+    p_lt.add_argument("--topic-id", default=None)
+    p_lt.add_argument("--limit", type=int, default=50)
+
+    p_rt = sub.add_parser("resume-ticket", help="Resume a SUSPENDED_NEEDS_HUMAN ticket from its saved checkpoint")
+    p_rt.add_argument("ticket_id", help="Suspended ticket ID to resume")
+    p_rt.add_argument("--note", default=None, help="Human operator note passed into Topic Engineer context")
+    p_rt.add_argument("--phase", choices=["DIAGNOSE", "PROBE", "PATCH", "VERIFY"], default=None, help="Optional phase override")
+    p_rt.add_argument("--execute", action="store_true", help="Immediately claim and run the resumed ticket via Topic Engineer")
+
+    p_sig = sub.add_parser("dispatch-signal", help="Inject an external signal (Webhook / DeltaWorld knowledge-gap / DeltaCassandra VoI)")
+    p_sig.add_argument("--json-file", type=Path, default=None, help="Load ExternalSignal JSON payload from file")
+    p_sig.add_argument("--kind", choices=["refresh_topic", "knowledge_gap", "voi_backfill", "topic_extend", "topic_heal"], default=None)
+    p_sig.add_argument("--source", choices=["webhook", "rss_alert", "email_inbound", "delta_world", "delta_cassandra", "manual"], default="manual")
+    p_sig.add_argument("--signal-id", default=None)
+    p_sig.add_argument("--topic-id", default=None)
+    p_sig.add_argument("--project-id", default=None)
+    p_sig.add_argument("--gap-id", default=None)
+    p_sig.add_argument("--query", default=None)
+    p_sig.add_argument("--voi-score", type=float, default=None)
+    p_sig.add_argument("--target-var", action="append", default=[])
+    p_sig.add_argument("--evidence-req", action="append", default=[])
+    p_sig.add_argument("--existing-source", action="append", default=[])
+    p_sig.add_argument("--max-cost-usd", type=float, default=0.30)
+    p_sig.add_argument("--priority", choices=["low", "normal", "urgent"], default="normal")
+    p_sig.add_argument("--payload-json", default=None, help="Additional JSON object merged into signal.payload")
+
+    p_daemon = sub.add_parser("daemon", help="Run persistent per-Topic Cron scheduler with optional local HTTP signal webhook")
+    p_daemon.add_argument("--poll-interval", type=float, default=30.0)
+    p_daemon.add_argument("--webhook-host", default="127.0.0.1")
+    p_daemon.add_argument("--webhook-port", type=int, default=8787)
+    p_daemon.add_argument("--no-webhook", action="store_true")
+    p_daemon.add_argument("--auto-heal", action="store_true")
+    p_daemon.add_argument("--once", action="store_true", help="Run a single Cron tick and exit")
+
+    p_flush = sub.add_parser("flush-outbox", help="Retryably flush pending SQLite stream_outbox events to partition JSONL files")
+    p_flush.add_argument("--topic-id", default=None)
+
+    p_replay = sub.add_parser("replay-stream", help="Audit & replay a Topic's V1/V2 JSONL stream with recovery, quarantine, conflict & gap checks")
+    p_replay.add_argument("topic_id", help="Topic ID under data/streams/")
+    p_replay.add_argument("--quarantine-dir", type=Path, default=None)
+    p_replay.add_argument("--redeliver-gaps", action="store_true", help="Redeliver missing sequence numbers from SQLite outbox")
+
+    p_ver = sub.add_parser("verify-artifact", help="Offline verification locating a field value in its raw artifact under consumer scopes")
+    p_ver.add_argument("topic_id")
+    p_ver.add_argument("event_id")
+    p_ver.add_argument("field_name")
+    p_ver.add_argument("--scopes", default="public,internal", help="Comma-separated consumer access scopes")
 
     args = parser.parse_args(argv)
     root = args.root.resolve()
@@ -471,4 +958,80 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_curate_memory(root, min_occurrences=args.min_occurrences, apply=args.apply)
     if args.command == "bench":
         return asyncio.run(_cmd_bench(root))
+    if args.command == "downgrade-scan":
+        return asyncio.run(_cmd_downgrade_scan(root, execute=args.execute, dry_run=args.dry_run))
+    if args.command == "list-tickets":
+        return asyncio.run(
+            _cmd_list_tickets(root, status=args.status, topic_id=args.topic_id, limit=args.limit)
+        )
+    if args.command == "resume-ticket":
+        return asyncio.run(
+            _cmd_resume_ticket(
+                root,
+                ticket_id=args.ticket_id,
+                note=args.note,
+                phase=args.phase,
+                execute=args.execute,
+            )
+        )
+    if args.command == "dispatch-signal":
+        if args.json_file is not None:
+            raw_sig: dict[str, Any] = json.loads(args.json_file.read_text(encoding="utf-8"))
+            raw_sig.setdefault("created_at", datetime.now(UTC).isoformat())
+            sig = ExternalSignal.model_validate(raw_sig)
+        else:
+            if not args.kind:
+                parser.error("--kind is required unless --json-file is provided")
+            extra_payload = json.loads(args.payload_json) if args.payload_json else {}
+            sig = ExternalSignal(
+                signal_id=args.signal_id or f"sig_{uuid.uuid4().hex[:12]}",
+                source=args.source,
+                kind=args.kind,
+                topic_id=args.topic_id,
+                project_id=args.project_id,
+                gap_id=args.gap_id,
+                query=args.query,
+                voi_score=args.voi_score,
+                target_variables=list(args.target_var or []),
+                evidence_requirements=list(args.evidence_req or []),
+                existing_sources=list(args.existing_source or []),
+                max_cost_usd=args.max_cost_usd,
+                priority=TicketPriority(args.priority),
+                payload=extra_payload if isinstance(extra_payload, dict) else {},
+                created_at=datetime.now(UTC),
+            )
+        return asyncio.run(_cmd_dispatch_signal(root, sig))
+    if args.command == "daemon":
+        return asyncio.run(
+            _cmd_daemon(
+                root,
+                poll_interval=args.poll_interval,
+                webhook_host=args.webhook_host,
+                webhook_port=None if args.no_webhook else args.webhook_port,
+                auto_heal=args.auto_heal,
+                once=args.once,
+            )
+        )
+    if args.command == "flush-outbox":
+        return asyncio.run(_cmd_flush_outbox(root, topic_id=args.topic_id))
+    if args.command == "replay-stream":
+        return asyncio.run(
+            _cmd_replay_stream(
+                root,
+                topic_id=args.topic_id,
+                quarantine_dir=args.quarantine_dir,
+                redeliver_gaps=args.redeliver_gaps,
+            )
+        )
+    if args.command == "verify-artifact":
+        scopes = [s.strip() for s in str(args.scopes).split(",") if s.strip()]
+        return asyncio.run(
+            _cmd_verify_artifact(
+                root,
+                topic_id=args.topic_id,
+                event_id=args.event_id,
+                field_name=args.field_name,
+                scopes=scopes,
+            )
+        )
     return 1

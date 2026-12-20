@@ -1,0 +1,116 @@
+{
+  "schema_version": "v2",
+  "producer_id": "delta-argus",
+  "run_id": "run_sample_20261220",
+  "event_id": "evt_v2_sample_0002",
+  "topic_id": "au_phd_funding_scholarships",
+  "source_id": "www.flinders.edu.au",
+  "item_key": "delta-argus:au_phd_funding_scholarships:www.flinders.edu.au:idv1:title=AGRTP International Stipend",
+  "identity_kind": "stable",
+  "identity_version": "idv1",
+  "migrated_from_item_key": null,
+  "revision": 2,
+  "previous_event_id": "evt_v2_sample_0001",
+  "sequence_no": 2,
+  "fetcher_version": "v0.3",
+  "contract_version": "cv1",
+  "url": "https://www.flinders.edu.au/scholarships/agrtp-international",
+  "canonical_hash": "9f8e7d6c5b4a392817263544536271809f8e7d6c5b4a39281726354453627180",
+  "fetched_at": "2026-12-20T04:15:00+00:00",
+  "published_at": "2026-12-19T00:00:00+00:00",
+  "published_time": {
+    "raw_value": "2026-12-19",
+    "normalized_iso": "2026-12-19",
+    "precision": "day",
+    "timezone": "unspecified",
+    "basis": "payload.published_at"
+  },
+  "effective_time": {
+    "raw_value": "2026-07-01",
+    "normalized_iso": "2026-07-01",
+    "precision": "day",
+    "timezone": "unspecified",
+    "basis": "payload.effective_date"
+  },
+  "backfill_reason": null,
+  "active_tier": "L2",
+  "observation_status": "full_snapshot",
+  "line_diff": "@@ -1,3 +1,3 @@\n-\"stipend_amount_aud_per_year\": 34000\n+\"stipend_amount_aud_per_year\": 36000",
+  "payload": {
+    "title": "AGRTP International Stipend",
+    "url": "https://www.flinders.edu.au/scholarships/agrtp-international",
+    "institution": "Flinders University",
+    "stipend_amount_aud_per_year": 36000,
+    "international_eligible": true,
+    "tuition_covered": false,
+    "published_at": "2026-12-19",
+    "effective_date": "2026-07-01"
+  },
+  "field_states": {
+    "title": { "state": "present", "raw_value": "AGRTP International Stipend", "reason": null },
+    "stipend_amount_aud_per_year": { "state": "present", "raw_value": 36000, "reason": null },
+    "tuition_covered": { "state": "explicit_false", "raw_value": false, "reason": null },
+    "application_deadline": { "state": "not_provided", "raw_value": null, "reason": null }
+  },
+  "artifact_ref": {
+    "artifact_id": "art_1234567890abcdef1234",
+    "storage_uri": "artifact://sha256/1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+    "digest_algorithm": "sha256",
+    "digest_value": "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+    "media_type": "text/markdown",
+    "byte_length": 420,
+    "access_scope": "internal",
+    "retention_policy": "keep_90d",
+    "verifiable": true,
+    "unverifiable_reason": null
+  },
+  "field_provenance": [
+    {
+      "field_name": "stipend_amount_aud_per_year",
+      "source_layer": "raw_artifact",
+      "artifact_id": "art_1234567890abcdef1234",
+      "json_pointer": null,
+      "text_version": "sha256:1234567890abcdef",
+      "char_start": 48,
+      "char_end": 54,
+      "transform_steps": ["http_get", "text_extract"]
+    }
+  ],
+  "claims": [
+    {
+      "subject": "AGRTP International Stipend",
+      "predicate": "stipend_amount_aud_per_year",
+      "object_value": "36000",
+      "effective_at": "2026-07-01",
+      "evidence_quote": "Annual stipend is 36,000 AUD per annum.",
+      "conditions": [
+        { "quote": "Available to international students enrolled full-time." }
+      ],
+      "grounded_in": "raw_artifact",
+      "artifact_id": "art_1234567890abcdef1234",
+      "char_start": 30,
+      "char_end": 69,
+      "is_summary_or_inference": false
+    }
+  ],
+  "source_meta": {
+    "source_id": "www.flinders.edu.au",
+    "tier": "T1_5",
+    "owner_entity_id": "flinders_university",
+    "publisher": "Flinders University",
+    "original_source_id": null,
+    "reprint_of": null,
+    "tier_rationale": "First-party university official scholarship portal",
+    "registry_version": "sr-v1:1.0",
+    "update_cadence_hint": "0 4 * * 1",
+    "consecutive_failures": 0,
+    "domain_tags": ["AU"]
+  },
+  "cadence_meta": {
+    "regularity": "irregular_event",
+    "expected_interval_sec": null,
+    "planned_cron": "0 4 * * 1",
+    "actual_success_interval_sec": 604800.0,
+    "change_event_interval_sec": 1209600.0
+  }
+}

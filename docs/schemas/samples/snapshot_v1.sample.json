@@ -1,0 +1,34 @@
+{
+  "event_id": "evt_v1_sample_0001",
+  "topic_id": "arc_grants_registry",
+  "source_id": "dataportal.arc.gov.au",
+  "url": "https://dataportal.arc.gov.au/RGS/API/grants/DP260100001",
+  "canonical_hash": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+  "fetched_at": "2026-12-20T04:00:00+00:00",
+  "published_at": null,
+  "backfill_reason": "first-import",
+  "active_tier": "L0a",
+  "line_diff": null,
+  "payload": {
+    "grant_id": "DP260100001",
+    "scheme_code": "DP",
+    "grantee_institution": "Example Regional University",
+    "funding_commencement_year": 2026,
+    "funding_amount_aud": 480000,
+    "project_title": "Adaptive Verification Systems",
+    "url": "https://dataportal.arc.gov.au/RGS/API/grants/DP260100001"
+  },
+  "claims": [],
+  "source_meta": {
+    "source_id": "dataportal.arc.gov.au",
+    "tier": "T1",
+    "owner_entity_id": null,
+    "update_cadence_hint": null,
+    "consecutive_failures": 0,
+    "domain_tags": ["AU"]
+  },
+  "cadence_meta": {
+    "regularity": "irregular_event",
+    "expected_interval_sec": null
+  }
+}

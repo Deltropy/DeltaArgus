@@ -18,6 +18,7 @@ from argus.contracts import (
     TicketPriority,
     TicketReceipt,
 )
+from argus.slow_loop.gap_governance import GapGovernanceGuard
 
 _PRIORITY_RANK: dict[TicketPriority, int] = {
     TicketPriority.URGENT: 0,
@@ -30,6 +31,20 @@ _PRIORITY_RANK: dict[TicketPriority, int] = {
 class ClaimedTicket:
     envelope: TicketEnvelope
     checkpoint: dict[str, Any] | None
+
+
+@dataclass(frozen=True)
+class TicketSummary:
+    ticket_id: str
+    topic_id: str
+    type: str
+    priority: str
+    status: str
+    created_at: str
+    updated_at: str
+    checkpoint: dict[str, Any] | None = None
+    human_action_required: dict[str, Any] | None = None
+    outcome: str | None = None
 
 
 class TicketMailbox:
@@ -131,7 +146,22 @@ class TicketMailbox:
         now_iso = datetime.now(UTC).isoformat()
         cp_json = json.dumps(checkpoint, ensure_ascii=False) if checkpoint is not None else None
 
+        gap_fp: str | None = None
         async with self._lock:
+            async with self._db.execute(
+                "SELECT envelope_json FROM tickets WHERE ticket_id=?",
+                (receipt.ticket_id,),
+            ) as cur:
+                env_row = await cur.fetchone()
+            if env_row is not None and env_row["envelope_json"]:
+                try:
+                    env_dict = json.loads(str(env_row["envelope_json"]))
+                    payload = env_dict.get("payload") if isinstance(env_dict, dict) else None
+                    if isinstance(payload, dict) and isinstance(payload.get("gap_fingerprint"), str):
+                        gap_fp = payload["gap_fingerprint"]
+                except ValueError:
+                    gap_fp = None
+
             await self._db.execute(
                 """
                 UPDATE tickets
@@ -141,6 +171,12 @@ class TicketMailbox:
                 (new_status, receipt.model_dump_json(), cp_json, now_iso, receipt.ticket_id),
             )
             await self._db.commit()
+
+        if gap_fp:
+            await GapGovernanceGuard(self._db).record_receipt(
+                gap_fingerprint=gap_fp,
+                receipt=receipt,
+            )
 
         if self._archive_dir is not None:
             self._archive_dir.mkdir(parents=True, exist_ok=True)
@@ -183,3 +219,90 @@ class TicketMailbox:
         async with self._db.execute("SELECT status FROM tickets WHERE ticket_id=?", (ticket_id,)) as cur:
             row = await cur.fetchone()
         return str(row["status"]) if row else None
+
+    async def list_tickets(
+        self,
+        *,
+        status: str | None = None,
+        topic_id: str | None = None,
+        limit: int = 50,
+    ) -> list[TicketSummary]:
+        """List tickets filtered by optional status and/or topic_id, newest updated first."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        if topic_id:
+            clauses.append("topic_id = ?")
+            params.append(topic_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        query = (
+            f"SELECT ticket_id, topic_id, type, priority, status, created_at, updated_at, "
+            f"checkpoint_json, receipt_json FROM tickets {where} "
+            f"ORDER BY updated_at DESC, priority_rank ASC LIMIT ?"
+        )
+        params.append(max(1, min(500, limit)))
+        async with self._db.execute(query, tuple(params)) as cur:
+            rows = await cur.fetchall()
+
+        summaries: list[TicketSummary] = []
+        for row in rows:
+            cp = json.loads(str(row["checkpoint_json"])) if row["checkpoint_json"] else None
+            human_req: dict[str, Any] | None = None
+            outcome: str | None = None
+            if row["receipt_json"]:
+                try:
+                    rec = json.loads(str(row["receipt_json"]))
+                    outcome = str(rec.get("outcome")) if rec.get("outcome") else None
+                    if isinstance(rec.get("human_action_required"), dict):
+                        human_req = rec["human_action_required"]
+                except ValueError:
+                    pass
+            summaries.append(
+                TicketSummary(
+                    ticket_id=str(row["ticket_id"]),
+                    topic_id=str(row["topic_id"]),
+                    type=str(row["type"]),
+                    priority=str(row["priority"]),
+                    status=str(row["status"]),
+                    created_at=str(row["created_at"]),
+                    updated_at=str(row["updated_at"]),
+                    checkpoint=cp,
+                    human_action_required=human_req,
+                    outcome=outcome,
+                )
+            )
+        return summaries
+
+    async def claim_ticket(self, ticket_id: str) -> ClaimedTicket | None:
+        """Atomically claim a specific queued ticket if its topic has no running Actor."""
+        now_iso = datetime.now(UTC).isoformat()
+        async with self._lock:
+            query = """
+                SELECT ticket_id, envelope_json, checkpoint_json
+                FROM tickets t
+                WHERE t.ticket_id = ?
+                  AND t.status = 'queued'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM tickets r WHERE r.topic_id = t.topic_id AND r.status = 'running'
+                  )
+                LIMIT 1
+            """
+            async with self._db.execute(query, (ticket_id,)) as cur:
+                row = await cur.fetchone()
+            if row is None:
+                return None
+
+            upd = await self._db.execute(
+                "UPDATE tickets SET status='running', updated_at=? WHERE ticket_id=? AND status='queued'",
+                (now_iso, ticket_id),
+            )
+            await self._db.commit()
+            if upd.rowcount == 0:
+                return None
+
+            env = TicketEnvelope.model_validate_json(str(row["envelope_json"]))
+            cp_raw = row["checkpoint_json"]
+            checkpoint = json.loads(str(cp_raw)) if cp_raw else None
+            return ClaimedTicket(envelope=env, checkpoint=checkpoint)

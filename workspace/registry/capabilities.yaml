@@ -65,6 +65,38 @@ capabilities:
       success_rate_7d: 1.0
       avg_latency_ms: 1500
 
+  - id: aihot_api
+    tier: L1
+    cost_level: free
+    unit_cost_usd: 0.0
+    coverage:
+      domains: ["ai", "llm", "tech", "x.com", "wechat"]
+      regions: ["global", "cn", "us"]
+      languages: ["zh", "en"]
+    features:
+      - curated_ai_news
+      - x_wechat_coverage
+      - zero_key_json_api
+    health:
+      success_rate_7d: 1.0
+      avg_latency_ms: 800
+
+  - id: socialdata_x
+    tier: L1
+    cost_level: paid_api
+    unit_cost_usd: 0.002
+    coverage:
+      domains: ["x.com", "twitter.com", "social_x"]
+      regions: ["global"]
+      languages: ["*"]
+    features:
+      - realtime_x_search
+      - x_articles
+      - user_timeline
+    health:
+      success_rate_7d: 1.0
+      avg_latency_ms: 1100
+
   - id: crawl4ai_local
     tier: L2
     cost_level: self_hosted_compute
@@ -79,6 +111,22 @@ capabilities:
     health:
       success_rate_7d: 1.0
       avg_latency_ms: 3500
+
+  - id: jina_reader
+    tier: L2
+    cost_level: free_or_low
+    unit_cost_usd: 0.0001
+    coverage:
+      domains: ["*"]
+      regions: ["global"]
+      languages: ["*"]
+    features:
+      - js_spa_rendering
+      - clean_markdown
+      - keyless_fallback
+    health:
+      success_rate_7d: 1.0
+      avg_latency_ms: 2500
 
   - id: firecrawl_cloud
     tier: L2

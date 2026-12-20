@@ -11,6 +11,11 @@ from typing import Any, Protocol
 from argus.contracts import AcquisitionTier, PageBlockKind, TopicConfig
 from argus.routing.http_client import ConditionalCache, GuardedHttpClient, GuardedHttpResponse
 from argus.sandbox.ast_guard import validate_fetcher_ast
+from argus.sandbox.subprocess_runner import (
+    DEFAULT_SANDBOX_MEMORY_MB,
+    DEFAULT_SANDBOX_TIMEOUT_SEC,
+    execute_fetcher_in_sandbox,
+)
 from argus.sandbox.verifier import VerificationReport, verify_records_against_topic
 
 
@@ -83,8 +88,10 @@ async def run_detached_replay(
     http_client: GuardedHttpClient | None = None,
     double_check_delay_sec: float = 0.0,
     baseline_fill_rates: Mapping[str, float] | None = None,
+    timeout_sec: float = DEFAULT_SANDBOX_TIMEOUT_SEC,
+    memory_limit_mb: int = DEFAULT_SANDBOX_MEMORY_MB,
 ) -> DetachedReplayResult:
-    """Validate candidate L0 script completely detached from browser cookies/session.
+    """Validate candidate L0 script inside an isolated subprocess sandbox detached from browser sessions.
 
     If execution fails with auth/401/403/block errors, marks `downgrade_feasible=False`
     so Topic Engineer records a cooldown instead of thrashing on short-lived tokens.
@@ -99,27 +106,6 @@ async def run_detached_replay(
             error="AST validation failed",
         )
 
-    namespace: dict[str, Any] = {}
-    try:
-        exec(compile(fetcher_source, "<candidate_fetcher>", "exec"), namespace)  # noqa: S102
-        fn = namespace.get("fetch")
-        if not callable(fn):
-            return DetachedReplayResult(
-                passed=False,
-                downgrade_feasible=False,
-                ast_violations=[],
-                verification=None,
-                error="Candidate script must define async def fetch(http_client)",
-            )
-    except Exception as exc:  # noqa: BLE001 - sandbox boundary for untrusted candidate scripts
-        return DetachedReplayResult(
-            passed=False,
-            downgrade_feasible=False,
-            ast_violations=[],
-            verification=None,
-            error=f"Script compile/load error: {exc}",
-        )
-
     client = http_client or GuardedHttpClient()
     passes = 2 if double_check_delay_sec > 0 else 1
     last_records: list[dict[str, Any]] = []
@@ -129,10 +115,16 @@ async def run_detached_replay(
         if attempt > 0:
             await asyncio.sleep(double_check_delay_sec)
         try:
-            raw_records = await fn(client)
+            raw_records = await execute_fetcher_in_sandbox(
+                fetcher_source,
+                http_client=client,
+                filename=f"<candidate:{topic.topic_id}>",
+                timeout_sec=timeout_sec,
+                memory_limit_mb=memory_limit_mb,
+            )
         except Exception as exc:  # noqa: BLE001 - sandbox boundary for untrusted candidate scripts
             msg = str(exc)
-            blocked = any(code in msg for code in ("401", "403", "429", "captcha", "turnstile", "login"))
+            blocked = any(code in msg.lower() for code in ("401", "403", "429", "captcha", "turnstile", "login"))
             return DetachedReplayResult(
                 passed=False,
                 downgrade_feasible=not blocked,
@@ -168,7 +160,13 @@ async def run_detached_replay(
     # Anti-hardcoding grounding gate: if live sources return empty content, a real parser
     # must either raise or return 0 records (never emit hardcoded fallback records).
     try:
-        stub_records = await fn(_EmptySourceStubClient())
+        stub_records = await execute_fetcher_in_sandbox(
+            fetcher_source,
+            http_client=_EmptySourceStubClient(),
+            filename=f"<anti_hardcode:{topic.topic_id}>",
+            timeout_sec=min(timeout_sec, 15.0),
+            memory_limit_mb=memory_limit_mb,
+        )
     except Exception:  # noqa: BLE001 - failing loud on empty input is expected and desired
         stub_records = []
     if isinstance(stub_records, list):

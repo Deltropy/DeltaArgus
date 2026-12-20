@@ -1,0 +1,102 @@
+# Source Registry: governs publisher identity, reprint chains, tier rationale, and retention policy.
+version: "sr-v1"
+sources:
+  - source_id: rest.arbeitsagentur.de
+    domain: rest.arbeitsagentur.de
+    publisher: Bundesagentur für Arbeit (German Federal Employment Agency)
+    owner_entity_id: bundesagentur_fuer_arbeit
+    tier: T1
+    tier_rationale: Official German federal government job registry REST API
+    version: "1.0"
+    access_scope: public
+    retention_policy: keep_90d
+
+  - source_id: dataportal.arc.gov.au
+    domain: dataportal.arc.gov.au
+    publisher: Australian Research Council (ARC)
+    owner_entity_id: australian_research_council
+    tier: T1
+    tier_rationale: Official Australian government national grants registry API
+    version: "1.0"
+    access_scope: public
+    retention_policy: keep_90d
+
+  - source_id: www.ecfr.gov
+    domain: www.ecfr.gov
+    publisher: National Archives and Records Administration (eCFR)
+    owner_entity_id: us_nara_ofr
+    tier: T1
+    tier_rationale: Official US Electronic Code of Federal Regulations
+    version: "1.0"
+    access_scope: public
+    retention_policy: keep_90d
+
+  - source_id: clinicaltrials.gov
+    domain: clinicaltrials.gov
+    publisher: US National Library of Medicine (NIH)
+    owner_entity_id: nih_nlm
+    tier: T1
+    tier_rationale: Official US federal clinical trials registry API v2
+    version: "1.0"
+    access_scope: public
+    retention_policy: keep_90d
+
+  - source_id: www.homeaffairs.gov.au
+    domain: www.homeaffairs.gov.au
+    publisher: Australian Department of Home Affairs
+    owner_entity_id: au_home_affairs
+    tier: T1
+    tier_rationale: Official Australian federal immigration ministry portal
+    version: "1.0"
+    access_scope: public
+    retention_policy: keep_90d
+
+  - source_id: www.flinders.edu.au
+    domain: www.flinders.edu.au
+    publisher: Flinders University
+    owner_entity_id: flinders_university
+    tier: T1_5
+    tier_rationale: First-party university official scholarship portal
+    version: "1.0"
+    access_scope: internal
+    retention_policy: keep_90d
+
+  - source_id: www.utas.edu.au
+    domain: www.utas.edu.au
+    publisher: University of Tasmania
+    owner_entity_id: university_of_tasmania
+    tier: T1_5
+    tier_rationale: First-party university official scholarship portal
+    version: "1.0"
+    access_scope: internal
+    retention_policy: keep_90d
+
+  - source_id: www.arbeitnow.com
+    domain: www.arbeitnow.com
+    publisher: Arbeitnow Job Board
+    owner_entity_id: arbeitnow
+    tier: T2
+    tier_rationale: Third-party commercial job board aggregator
+    version: "1.0"
+    access_scope: internal
+    retention_policy: keep_30d
+
+  - source_id: www2.daad.de
+    domain: www2.daad.de
+    publisher: German Academic Exchange Service (DAAD)
+    owner_entity_id: daad
+    tier: T1
+    tier_rationale: Official German national academic exchange programme registry
+    version: "1.0"
+    access_scope: public
+    retention_policy: keep_90d
+
+  - source_id: make-it-in-germany.com
+    domain: make-it-in-germany.com
+    publisher: German Federal Government Portal for Skilled Workers
+    owner_entity_id: bmwk_de
+    tier: T1
+    tier_rationale: Official German federal skilled migration portal
+    version: "1.0"
+    access_scope: public
+    retention_policy: keep_90d

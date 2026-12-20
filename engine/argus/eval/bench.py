@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from argus.contracts import RunReceiptEvent, SnapshotEvent
 from argus.fast_loop.runner import load_topic_config
 from argus.sandbox.ast_guard import validate_fetcher_ast
 from argus.sandbox.verifier import verify_records_against_topic
+from argus.storage.artifacts import ArtifactStore
 from argus.storage.streams import load_latest_payloads
 
 GoldDecision = Literal["accept", "reject", "either"]
@@ -222,4 +224,110 @@ def evaluate_workspace_streams(
         metrics=compute_dual_denominator_metrics(rows),
         by_region={reg: compute_dual_denominator_metrics(rlist) for reg, rlist in sorted(rows_by_region.items())},
         topics=audits,
+    )
+
+
+@dataclass(frozen=True)
+class DeliveryGoldItem:
+    """Gold benchmark expectation for a single record in ArgusBench delivery/provenance evaluation."""
+
+    expected_id: str
+    expected_item_key: str
+    verify_field: str | None = None
+    expected_value: Any | None = None
+
+
+@dataclass(frozen=True)
+class DeliveryAuditMetrics:
+    """Full-denominator delivery, artifact-locatability, false-merge, and silent-loss metrics."""
+
+    total_expected: int
+    delivered_count: int
+    complete_delivery_rate: float
+    artifact_checked_count: int
+    artifact_locatable_count: int
+    artifact_locatable_rate: float
+    false_merge_count: int
+    silent_loss_count: int
+
+
+async def evaluate_delivery_audit(
+    expected_items: Sequence[DeliveryGoldItem],
+    events: Sequence[SnapshotEvent],
+    *,
+    run_receipts: Sequence[RunReceiptEvent] = (),
+    artifact_store: ArtifactStore | None = None,
+    consumer_scopes: Collection[str] = ("public", "internal"),
+) -> DeliveryAuditMetrics:
+    """Evaluate complete delivery rate, artifact locatability, false merges, and silent losses."""
+    total = len(expected_items)
+    if total == 0:
+        return DeliveryAuditMetrics(0, 0, 0.0, 0, 0, 0.0, 0, 0)
+
+    by_key: dict[str, SnapshotEvent] = {}
+    for ev in events:
+        k = ev.item_key or ev.event_id
+        prev = by_key.get(k)
+        if prev is None or (ev.revision, ev.sequence_no or 0) >= (prev.revision, prev.sequence_no or 0):
+            by_key[k] = ev
+
+    explicit_failure_receipt = any(
+        r.observation_status in ("fetch_failed", "dead_page_404") for r in run_receipts
+    )
+
+    delivered = 0
+    artifact_checked = 0
+    artifact_locatable = 0
+    silent_losses = 0
+
+    seen_expected_keys: dict[str, int] = {}
+    for item in expected_items:
+        seen_expected_keys[item.expected_item_key] = seen_expected_keys.get(item.expected_item_key, 0) + 1
+        matched_ev = by_key.get(item.expected_item_key)
+        if matched_ev is None:
+            if not explicit_failure_receipt:
+                silent_losses += 1
+            continue
+        delivered += 1
+        if item.verify_field:
+            artifact_checked += 1
+            if artifact_store is not None:
+                loc = await artifact_store.locate_field_in_artifact(
+                    matched_ev,
+                    item.verify_field,
+                    consumer_scopes=consumer_scopes,
+                )
+                if loc.verified:
+                    artifact_locatable += 1
+            elif (
+                matched_ev.artifact_ref is not None
+                and matched_ev.artifact_ref.verifiable
+                and any(
+                    p.field_name == item.verify_field and p.source_layer == "raw_artifact"
+                    for p in matched_ev.field_provenance
+                )
+            ):
+                artifact_locatable += 1
+
+    # False merges: multiple distinct expected_ids collapsed onto the same item_key.
+    false_merges = sum(count - 1 for count in seen_expected_keys.values() if count > 1)
+    # Also detect when delivered events have fewer unique keys than distinct expected items sharing a URL.
+    if len(by_key) < len({i.expected_id for i in expected_items}) and false_merges == 0:
+        # Check if multiple expected items matched the same single event via payload collision.
+        key_hits = [by_key.get(i.expected_item_key) for i in expected_items if i.expected_item_key in by_key]
+        unique_event_ids = {ev.event_id for ev in key_hits if ev is not None}
+        if len(key_hits) > len(unique_event_ids):
+            false_merges += len(key_hits) - len(unique_event_ids)
+
+    return DeliveryAuditMetrics(
+        total_expected=total,
+        delivered_count=delivered,
+        complete_delivery_rate=round(delivered / total, 4),
+        artifact_checked_count=artifact_checked,
+        artifact_locatable_count=artifact_locatable,
+        artifact_locatable_rate=(
+            round(artifact_locatable / artifact_checked, 4) if artifact_checked > 0 else 0.0
+        ),
+        false_merge_count=false_merges,
+        silent_loss_count=silent_losses,
     )

@@ -27,6 +27,12 @@ from argus.fast_loop.runner import load_topic_config
 from argus.routing.classifier import recommend_next_tier
 from argus.routing.http_client import GuardedHttpClient
 from argus.routing.probe import ProbeBackend, ProbeOutcome, run_detached_replay
+from argus.routing.recipes import (
+    DomainRecipe,
+    is_in_downgrade_cooldown,
+    lookup_recipe,
+    update_recipes_md,
+)
 from argus.sandbox.git_ops import commit_workspace_paths, is_git_repo, rollback_workspace_paths
 from argus.sandbox.verifier import compute_field_fill_rates
 from argus.storage.streams import load_latest_payloads
@@ -76,45 +82,7 @@ def _domain_of_topic(topic: TopicConfig) -> str:
     return topic.topic_id
 
 
-def _update_recipes_md(
-    workspace_root: Path,
-    *,
-    domain: str,
-    active_tier: AcquisitionTier,
-    downgrade_feasible: bool | None,
-    notes: str,
-    cooldown_until: str = "-",
-) -> Path:
-    recipes_path = workspace_root / "memory" / "RECIPES.md"
-    recipes_path.parent.mkdir(parents=True, exist_ok=True)
-    today = datetime.now(UTC).strftime("%Y-%m-%d")
-    feas_str = "n/a" if downgrade_feasible is None else ("true" if downgrade_feasible else "false")
-    new_row = (
-        f"| `{domain}` | `{active_tier.value}` | `{feas_str}` | {notes.replace('|', '/')} | "
-        f"{cooldown_until} | `{today}` |"
-    )
-
-    if not recipes_path.exists():
-        header = (
-            "# RECIPES.md — 域名采集配方索引（Domain → L0a–L3）\n\n"
-            "| Domain | Active Tier | Downgrade Feasible | Required Headers / Notes | Cooldown Until | Last Verified |\n"
-            "| :--- | :--- | :--- | :--- | :--- | :--- |\n"
-        )
-        recipes_path.write_text(header + new_row + "\n", encoding="utf-8")
-        return recipes_path
-
-    lines = recipes_path.read_text(encoding="utf-8").splitlines()
-    marker = f"| `{domain}` |"
-    replaced = False
-    for idx, line in enumerate(lines):
-        if line.strip().startswith(marker):
-            lines[idx] = new_row
-            replaced = True
-            break
-    if not replaced:
-        lines.append(new_row)
-    recipes_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return recipes_path
+_update_recipes_md = update_recipes_md
 
 
 def _append_run_log(workspace_root: Path, line: str) -> None:
@@ -243,6 +211,11 @@ class TopicEngineer:
         last_sample_count = 0
         last_fill_rate = 0.0
         downgrade_feasible: bool | None = topic.downgrade_feasible
+        domain_recipe: DomainRecipe | None = None
+        in_downgrade_cooldown = False
+
+        gap_id_raw = ticket.payload.get("gap_id") if ticket.payload else None
+        ticket_gap_id = str(gap_id_raw) if isinstance(gap_id_raw, str) and gap_id_raw.strip() else None
 
         def budget_exhausted() -> bool:
             return steps_used >= ticket.budget.max_steps or cost_usd >= ticket.budget.max_cost_usd
@@ -265,6 +238,9 @@ class TopicEngineer:
                         sample_count=last_sample_count,
                         required_fill_rate=last_fill_rate,
                     ),
+                    gap_id=ticket_gap_id,
+                    no_new_evidence=bool(ticket_gap_id),
+                    failure_reason=reason[:400],
                 ),
                 None,
             )
@@ -300,6 +276,7 @@ class TopicEngineer:
                         message=message,
                         resume_checkpoint=resume_at,
                     ),
+                    gap_id=ticket_gap_id,
                 ),
                 saved_cp,
             )
@@ -315,6 +292,33 @@ class TopicEngineer:
                         f"Topic {topic.topic_id} has empty required_schema.",
                         TicketPhase.DIAGNOSE,
                     )
+                domain = _domain_of_topic(topic)
+                domain_recipe = lookup_recipe(self._workspace_root, domain)
+                in_downgrade_cooldown = is_in_downgrade_cooldown(domain_recipe)
+                is_downgrade_attempt = bool(ticket.payload.get("downgrade_attempt"))
+                if is_downgrade_attempt and in_downgrade_cooldown:
+                    cooldown_str = (
+                        domain_recipe.cooldown_until.isoformat()
+                        if domain_recipe and domain_recipe.cooldown_until
+                        else "active"
+                    )
+                    return make_fail(
+                        f"Domain '{domain}' is in downgrade cooldown until {cooldown_str}; skipping downgrade probe"
+                    )
+                force_tier_raw = ticket.payload.get("force_tier")
+                if isinstance(force_tier_raw, str) and force_tier_raw.strip():
+                    try:
+                        current_tier = AcquisitionTier(force_tier_raw.strip())
+                    except ValueError:
+                        pass
+                elif (
+                    not (checkpoint and checkpoint.get("target_tier"))
+                    and domain_recipe is not None
+                    and domain_recipe.active_tier is not None
+                ):
+                    current_tier = domain_recipe.active_tier
+                    if domain_recipe.downgrade_feasible is not None:
+                        downgrade_feasible = domain_recipe.downgrade_feasible
                 phase = TicketPhase.PROBE
                 continue
 
@@ -326,6 +330,10 @@ class TopicEngineer:
                     "ticket_type": ticket.type.value,
                     "previous_errors": list(previous_errors),
                     "human_note": checkpoint.get("human_note") if checkpoint else None,
+                    "recipe_active_tier": domain_recipe.active_tier.value if domain_recipe and domain_recipe.active_tier else None,
+                    "recipe_downgrade_feasible": domain_recipe.downgrade_feasible if domain_recipe else None,
+                    "in_downgrade_cooldown": in_downgrade_cooldown,
+                    "recipe_notes": domain_recipe.notes if domain_recipe else None,
                 }
                 last_probe = await self._prober.probe(topic, target_tier=current_tier, context=probe_ctx)
                 cost_usd += max(0.0, last_probe.cost_usd)
@@ -511,6 +519,7 @@ class TopicEngineer:
                             required_fill_rate=last_fill_rate,
                         ),
                         git_commit=commit_sha,
+                        gap_id=ticket_gap_id,
                     ),
                     None,
                 )

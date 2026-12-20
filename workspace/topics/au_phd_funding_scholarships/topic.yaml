@@ -5,6 +5,10 @@ status: active
 active_tier: L2
 downgrade_feasible: null
 schedule_cron: 0 21 * * 1
+identity_fields:
+- institution
+- title
+identity_version: idv1
 scope:
   region: AU
   languages:

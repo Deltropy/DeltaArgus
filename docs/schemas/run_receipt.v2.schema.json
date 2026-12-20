@@ -1,0 +1,191 @@
+{
+  "$defs": {
+    "CadenceMeta": {
+      "description": "Sampling regularity and 3-axis cadence metadata gating downstream time-series algorithms.",
+      "properties": {
+        "regularity": {
+          "default": "irregular_event",
+          "enum": [
+            "regular_interval",
+            "irregular_event"
+          ],
+          "title": "Regularity",
+          "type": "string"
+        },
+        "expected_interval_sec": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected Interval Sec"
+        },
+        "planned_cron": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Planned Cron"
+        },
+        "actual_success_interval_sec": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Actual Success Interval Sec"
+        },
+        "change_event_interval_sec": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Change Event Interval Sec"
+        }
+      },
+      "title": "CadenceMeta",
+      "type": "object"
+    }
+  },
+  "description": "Lightweight run-level observation receipt emitted even when content is unchanged or fetch fails.",
+  "properties": {
+    "schema_version": {
+      "const": "v2",
+      "default": "v2",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "producer_id": {
+      "default": "delta-argus",
+      "minLength": 1,
+      "title": "Producer Id",
+      "type": "string"
+    },
+    "run_id": {
+      "minLength": 1,
+      "title": "Run Id",
+      "type": "string"
+    },
+    "topic_id": {
+      "minLength": 1,
+      "title": "Topic Id",
+      "type": "string"
+    },
+    "source_id": {
+      "minLength": 1,
+      "title": "Source Id",
+      "type": "string"
+    },
+    "fetcher_version": {
+      "default": "v0.1",
+      "minLength": 1,
+      "title": "Fetcher Version",
+      "type": "string"
+    },
+    "contract_version": {
+      "default": "cv1",
+      "minLength": 1,
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "observed_at": {
+      "format": "date-time",
+      "title": "Observed At",
+      "type": "string"
+    },
+    "observation_status": {
+      "enum": [
+        "full_snapshot",
+        "partial_list",
+        "source_withdrawn",
+        "fetch_failed",
+        "unchanged",
+        "dead_page_404"
+      ],
+      "title": "Observation Status",
+      "type": "string"
+    },
+    "fetched_count": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Fetched Count",
+      "type": "integer"
+    },
+    "created_count": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Created Count",
+      "type": "integer"
+    },
+    "updated_count": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Updated Count",
+      "type": "integer"
+    },
+    "unchanged_count": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Unchanged Count",
+      "type": "integer"
+    },
+    "skipped_304": {
+      "default": false,
+      "title": "Skipped 304",
+      "type": "boolean"
+    },
+    "observed_item_keys": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Observed Item Keys",
+      "type": "array"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Error"
+    },
+    "cadence_meta": {
+      "$ref": "#/$defs/CadenceMeta"
+    }
+  },
+  "required": [
+    "run_id",
+    "topic_id",
+    "source_id",
+    "observed_at",
+    "observation_status"
+  ],
+  "title": "RunReceiptEvent",
+  "type": "object",
+  "$id": "https://deltaargus.local/schemas/run_receipt.v2.schema.json"
+}

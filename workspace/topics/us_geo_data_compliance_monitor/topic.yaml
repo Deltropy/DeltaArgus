@@ -8,6 +8,10 @@ downgrade_feasible: true
 schedule_cron: 0 3 * * *
 upstream_topic_id: null
 join_keys: []
+identity_fields:
+- rule_identifier
+- jurisdiction
+identity_version: idv1
 scope:
   region: US
   languages:

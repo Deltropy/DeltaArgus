@@ -12,13 +12,16 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from typing import Any, Literal, Protocol
 from urllib.parse import urlencode
 
 import httpx
 
+from argus.contracts import AcquisitionTier
 from argus.providers.search import ExaKeylessClient, SearchHit, TavilySearchClient
 from argus.providers.socialdata import SocialDataXClient
+from argus.routing.capabilities import CapabilityRegistry
 from argus.storage.receipts import ProviderRejectedError
 
 logger = logging.getLogger(__name__)
@@ -190,11 +193,45 @@ class SearchRouter:
         exa: ExaKeylessClient | None = None,
         aihot: AIHotSearchClient | None = None,
         socialdata: SocialDataXClient | None = None,
+        registry: CapabilityRegistry | None = None,
     ) -> None:
         self._tavily = tavily
         self._exa = exa
         self._aihot = aihot
         self._socialdata = socialdata
+        self._registry = registry
+
+    def _record_outcome(self, cap_id: str, *, success: bool, started_at: float) -> None:
+        if self._registry is None:
+            return
+        latency_ms = max(1.0, (time.perf_counter() - started_at) * 1000.0)
+        self._registry.record_outcome(cap_id, success=success, latency_ms=latency_ms)
+
+    def _ordered_web_engines(self, *, domain_hint: str | None, needs_domain_filter: bool) -> list[str]:
+        available: list[str] = []
+        if self._tavily is not None:
+            available.append("tavily_search")
+        if self._exa is not None:
+            available.append("exa_keyless_search")
+        if not available or self._registry is None:
+            return available
+        ranked = [
+            e.id
+            for e in self._registry.rank_for_tier(
+                AcquisitionTier.L1,
+                domain=domain_hint,
+                available_ids=set(available),
+            )
+        ]
+        for cid in available:
+            if cid not in ranked:
+                ranked.append(cid)
+        if needs_domain_filter and "tavily_search" in ranked:
+            tavily_entry = self._registry.get("tavily_search")
+            if tavily_entry is None or tavily_entry.health.success_rate_7d >= 0.4:
+                ranked.remove("tavily_search")
+                ranked.insert(0, "tavily_search")
+        return ranked
 
     def _merge_dedup(self, groups: list[list[SearchHit]], max_results: int) -> list[SearchHit]:
         seen: set[str] = set()
@@ -228,47 +265,64 @@ class SearchRouter:
 
         # 1. On-demand X/Twitter search via SocialData (when X intent detected & key configured)
         if want_x and self._socialdata is not None and not self._socialdata.bucket_in_storm("search"):
+            t0 = time.perf_counter()
             try:
                 x_hits = await self._socialdata.search_as_hits(query, max_results=max_results)
+                self._record_outcome("socialdata_x", success=bool(x_hits), started_at=t0)
                 if x_hits:
                     groups.append(x_hits)
                     if channel == "social_x":
                         return self._merge_dedup(groups, max_results)
             except Exception as exc:  # noqa: BLE001 - degrade gracefully to web search
+                self._record_outcome("socialdata_x", success=False, started_at=t0)
                 logger.debug("SocialData X search failed, falling back to web: %s", exc)
 
         # 2. On-demand AIHOT curated search (X + WeChat + AI labs, zero-key)
         if want_aihot and self._aihot is not None:
+            t0 = time.perf_counter()
             try:
                 ah_hits = await self._aihot.search(query, max_results=min(3, max_results))
+                self._record_outcome("aihot_api", success=bool(ah_hits), started_at=t0)
                 if ah_hits:
                     groups.append(ah_hits)
                     if channel == "aihot":
                         return self._merge_dedup(groups, max_results)
             except Exception as exc:  # noqa: BLE001 - degrade gracefully to web search
+                self._record_outcome("aihot_api", success=False, started_at=t0)
                 logger.debug("AIHOT search failed, falling back to web: %s", exc)
 
-        # 3. Primary L1 Web Search via Tavily
+        # 3. Dynamically ranked L1 web search engines (Tavily / Exa keyless) with health feedback
+        domain_hint = include_domains[0] if include_domains else None
+        needs_domain_filter = bool(include_domains or exclude_domains)
         web_hits: list[SearchHit] = []
-        if self._tavily is not None:
-            try:
-                web_hits = await self._tavily.search(
-                    query,
-                    max_results=max_results,
-                    search_depth=search_depth,
-                    include_domains=include_domains,
-                    exclude_domains=exclude_domains,
-                )
-            except Exception as exc:  # noqa: BLE001 - failover to Exa keyless
-                logger.debug("Tavily search failed, failing over to Exa keyless: %s", exc)
-
-        # 4. Zero-key Exa semantic fallback when Tavily is unavailable or returned empty
-        if not web_hits and self._exa is not None:
-            try:
-                raw_exa = await self._exa.search(query, num_results=max_results)
-                web_hits = parse_exa_keyless_hits(raw_exa, max_results=max_results)
-            except Exception as exc:  # noqa: BLE001 - best-effort fallback
-                logger.debug("Exa keyless fallback failed: %s", exc)
+        for engine_id in self._ordered_web_engines(
+            domain_hint=domain_hint,
+            needs_domain_filter=needs_domain_filter,
+        ):
+            if web_hits:
+                break
+            t0 = time.perf_counter()
+            if engine_id == "tavily_search" and self._tavily is not None:
+                try:
+                    web_hits = await self._tavily.search(
+                        query,
+                        max_results=max_results,
+                        search_depth=search_depth,
+                        include_domains=include_domains,
+                        exclude_domains=exclude_domains,
+                    )
+                    self._record_outcome("tavily_search", success=bool(web_hits), started_at=t0)
+                except Exception as exc:  # noqa: BLE001 - failover to next L1 engine
+                    self._record_outcome("tavily_search", success=False, started_at=t0)
+                    logger.debug("Tavily search failed, failing over: %s", exc)
+            elif engine_id == "exa_keyless_search" and self._exa is not None:
+                try:
+                    raw_exa = await self._exa.search(query, num_results=max_results)
+                    web_hits = parse_exa_keyless_hits(raw_exa, max_results=max_results)
+                    self._record_outcome("exa_keyless_search", success=bool(web_hits), started_at=t0)
+                except Exception as exc:  # noqa: BLE001 - best-effort fallback
+                    self._record_outcome("exa_keyless_search", success=False, started_at=t0)
+                    logger.debug("Exa keyless fallback failed: %s", exc)
 
         if web_hits:
             groups.append(web_hits)
