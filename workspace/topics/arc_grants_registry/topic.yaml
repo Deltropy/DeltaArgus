@@ -1,10 +1,10 @@
 topic_id: arc_grants_registry
 name: ARC 经费台账（Grants Data Portal API — DP/LP/DE/FL/IC）
-version: v0.1
-status: draft
+version: v0.2
+status: active
 role: upstream_registry
 active_tier: L0a
-downgrade_feasible: null
+downgrade_feasible: true
 schedule_cron: 0 4 * * 1
 upstream_topic_id: null
 join_keys: []
@@ -41,7 +41,7 @@ scope:
   - '4608'
   - '4611'
   api_endpoint: https://dataportal.arc.gov.au/RGS/API/grants
-entrypoint: null
+entrypoint: fetcher.py
 min_sample_count: 5
 required_schema:
 - name: grant_id
