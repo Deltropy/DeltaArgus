@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -102,7 +103,8 @@ class GuardedHttpClient:
                 scraped = await scraper.scrape(url)
                 if scraped.markdown.strip():
                     return str(scraped.markdown), "L2"
-            except Exception:  # noqa: BLE001 - failover cleanly to fallback L2 renderer or direct L0a
+            except Exception as exc:  # noqa: BLE001 - failover cleanly to fallback L2 renderer or direct L0a
+                logging.getLogger(__name__).debug("L2 scraper failed for %s: %s", url, exc)
                 continue
 
         resp = await self.get(url)
