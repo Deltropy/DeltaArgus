@@ -2,17 +2,21 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime
 from typing import Any
-from urllib.parse import urlparse
 
 API_URL = (
     "https://clinicaltrials.gov/api/v2/studies"
-    "?query.cond=lung+nodule&query.term=artificial+intelligence&pageSize=25"
+    "?query.cond=lung+nodule"
+    "&query.term=artificial+intelligence+OR+deep+learning"
+    "&query.locn=United+States"
+    "&pageSize=50"
 )
-HEADERS = {
-    "Accept": "application/json",
-    "User-Agent": "DeltaArgus-TopicEngineer/1.0 (clinical evidence enrichment)",
+
+ALLOWED_STATUSES = {
+    "RECRUITING",
+    "NOT_YET_RECRUITING",
+    "ACTIVE_NOT_RECRUITING",
+    "ENROLLING_BY_INVITATION",
 }
 
 US_STATE_CODES = {
@@ -20,301 +24,203 @@ US_STATE_CODES = {
     "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD", "MA", "MI", "MN", "MS",
     "MO", "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK",
     "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV",
-    "WI", "WY", "DC", "PR",
+    "WI", "WY", "DC", "PR", "GU", "VI", "AS", "MP",
+}
+
+US_STATE_NAMES = {
+    "alabama", "alaska", "arizona", "arkansas", "california", "colorado",
+    "connecticut", "delaware", "florida", "georgia", "hawaii", "idaho",
+    "illinois", "indiana", "iowa", "kansas", "kentucky", "louisiana",
+    "maine", "maryland", "massachusetts", "michigan", "minnesota",
+    "mississippi", "missouri", "montana", "nebraska", "nevada",
+    "new hampshire", "new jersey", "new mexico", "new york",
+    "north carolina", "north dakota", "ohio", "oklahoma", "oregon",
+    "pennsylvania", "rhode island", "south carolina", "south dakota",
+    "tennessee", "texas", "utah", "vermont", "virginia", "washington",
+    "west virginia", "wisconsin", "wyoming", "district of columbia",
+    "puerto rico",
 }
 
 VENDOR_PATTERNS = [
-    ("Optellum", r"optellum"),
-    ("Aidence", r"aidence"),
-    ("Lunit", r"lunit"),
-    ("Qure.ai", r"qure\.?ai"),
-    ("Riverain Technologies", r"riverain"),
-    ("Siemens Healthineers", r"siemens"),
-    ("GE HealthCare", r"\bge\s+health"),
-    ("Philips", r"philips"),
-    ("Canon Medical", r"canon\s+medical"),
-    ("Nuance", r"nuance"),
+    ("Optellum", r"\boptellum\b"),
+    ("Aidence", r"\baidence\b"),
+    ("Qure.ai", r"\bqure\.?ai\b"),
+    ("Lunit", r"\blunit\b"),
+    ("Riverain", r"\briverain\b"),
+    ("Siemens Healthineers", r"\bsiemens\b"),
+    ("GE HealthCare", r"\bge\s*healthcare\b|\bge\s*medical\b"),
+    ("Philips", r"\bphilips\b"),
+    ("Canon Medical", r"\bcanon\s*medical\b"),
+    ("Nuance", r"\bnuance\b"),
+    ("Arterys", r"\barterys\b"),
     ("iCAD", r"\bicad\b"),
-    ("Median Technologies", r"median\s+technologies"),
-    ("Coreline", r"coreline"),
-    ("Infervision", r"infervision"),
+    ("Median Technologies", r"\bmedian\s*technologies\b"),
+    ("Coreline", r"\bcoreline\b"),
+    ("Infervision", r"\binfervision\b"),
     ("Vuno", r"\bvuno\b"),
-    ("Zebra Medical", r"zebra\s+medical"),
-    ("Annalise.ai", r"annalise"),
-    ("Cleerly", r"cleerly"),
-    ("Subtle Medical", r"subtle\s+medical"),
+    ("Annalise.ai", r"\bannalise\.?ai\b"),
+    ("Cleerly", r"\bcleerly\b"),
+    ("Zebra Medical", r"\bzebra\s*medical\b"),
+    ("Blackford", r"\bblackford\b"),
 ]
+
+NAV_LINK_RE = re.compile(r"\[[^\]]*\]\([^)]*\)")
+WS_RE = re.compile(r"\s+")
 
 
 def _clean_text(value: Any) -> str:
     if value is None:
         return ""
-    if isinstance(value, dict):
-        for key in ("name", "text", "value", "title", "label", "city", "state", "country"):
-            if key in value and value.get(key):
-                return _clean_text(value.get(key))
+    if isinstance(value, (dict, list, tuple, set)):
         return ""
-    if isinstance(value, (list, tuple)):
-        parts = [_clean_text(v) for v in value]
-        return "; ".join(p for p in parts if p)
     text = str(value)
-    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
-    text = re.sub(r"<[^>]+>", " ", text)
-    text = re.sub(r"\s+", " ", text)
-    return text.strip()
-
-
-def _iso_date(value: Any) -> str:
-    text = _clean_text(value)
-    if not text:
-        return ""
-    m = re.search(r"(\d{4})-(\d{2})-(\d{2})", text)
-    if m:
-        return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
-    m = re.search(r"(\d{4})-(\d{2})", text)
-    if m:
-        return f"{m.group(1)}-{m.group(2)}-01"
-    m = re.search(r"(\d{4})", text)
-    if m:
-        return f"{m.group(1)}-01-01"
-    return ""
+    text = NAV_LINK_RE.sub(" ", text)
+    text = text.replace("**", " ").replace("__", " ")
+    text = WS_RE.sub(" ", text).strip()
+    return text
 
 
 def _is_us_location(loc: dict[str, Any]) -> bool:
-    country = _clean_text(loc.get("country")).upper()
-    if country in ("UNITED STATES", "USA", "US"):
-        return True
+    if not isinstance(loc, dict):
+        return False
+    country = _clean_text(loc.get("country")).lower()
+    if country:
+        return country in {"united states", "usa", "us", "u.s.", "u.s.a."}
     state = _clean_text(loc.get("state")).upper()
     if state in US_STATE_CODES:
         return True
-    return False
+    state_name = _clean_text(loc.get("state")).lower()
+    return state_name in US_STATE_NAMES
 
 
-def _location_site_name(loc: dict[str, Any]) -> str:
+def _format_location(loc: dict[str, Any]) -> str:
     facility = _clean_text(loc.get("facility"))
     city = _clean_text(loc.get("city"))
     state = _clean_text(loc.get("state"))
-    if facility:
-        return facility
-    parts = [p for p in (city, state) if p]
+    parts = [p for p in (facility, city, state) if p]
     return ", ".join(parts)
 
 
-def _extract_pi(protocol: dict[str, Any]) -> str:
-    contacts = protocol.get("contactsLocationsModule") or {}
-    if isinstance(contacts, dict):
-        officials = contacts.get("overallOfficials") or []
-        if isinstance(officials, list):
-            for off in officials:
-                if isinstance(off, dict):
-                    name = _clean_text(off.get("name"))
-                    if name:
-                        return name
-        central = contacts.get("centralContacts") or []
-        if isinstance(central, list):
-            for c in central:
-                if isinstance(c, dict):
-                    name = _clean_text(c.get("name"))
-                    if name:
-                        return name
-    sponsor_mod = protocol.get("sponsorCollaboratorsModule") or {}
-    if isinstance(sponsor_mod, dict):
-        rp = sponsor_mod.get("responsibleParty") or {}
-        if isinstance(rp, dict):
-            name = _clean_text(rp.get("investigatorFullName"))
-            if name:
-                return name
+def _extract_us_site(locations: Any) -> str:
+    if not isinstance(locations, list):
+        return ""
+    for loc in locations:
+        if isinstance(loc, dict) and _is_us_location(loc):
+            formatted = _format_location(loc)
+            if formatted:
+                return formatted
     return ""
 
 
-def _extract_vendor(protocol: dict[str, Any]) -> str:
-    arms = protocol.get("armsInterventionsModule") or {}
-    texts: list[str] = []
-    if isinstance(arms, dict):
-        interventions = arms.get("interventions") or []
-        if isinstance(interventions, list):
-            for iv in interventions:
-                if isinstance(iv, dict):
-                    texts.append(_clean_text(iv.get("name")))
-                    texts.append(_clean_text(iv.get("description")))
-                    other = iv.get("otherNames")
-                    if isinstance(other, list):
-                        texts.extend(_clean_text(o) for o in other)
-    desc = protocol.get("descriptionModule") or {}
-    if isinstance(desc, dict):
-        texts.append(_clean_text(desc.get("briefSummary")))
-        texts.append(_clean_text(desc.get("detailedDescription")))
-    blob = " ".join(t for t in texts if t).lower()
+def _extract_pi(protocol: dict[str, Any]) -> str:
+    officials = protocol.get("overallOfficials")
+    if isinstance(officials, list):
+        for official in officials:
+            if isinstance(official, dict):
+                name = _clean_text(official.get("name"))
+                if name:
+                    return name
+    contacts = protocol.get("centralContacts")
+    if isinstance(contacts, list):
+        for contact in contacts:
+            if isinstance(contact, dict):
+                name = _clean_text(contact.get("name"))
+                if name:
+                    return name
+    return ""
+
+
+def _extract_vendor(text: str) -> str:
+    lowered = text.lower()
     for vendor, pattern in VENDOR_PATTERNS:
-        if re.search(pattern, blob):
+        if re.search(pattern, lowered):
             return vendor
     return ""
 
 
-def _extract_funding(protocol: dict[str, Any]) -> str:
-    sponsor_mod = protocol.get("sponsorCollaboratorsModule") or {}
-    if isinstance(sponsor_mod, dict):
-        lead = sponsor_mod.get("leadSponsor") or {}
-        if isinstance(lead, dict):
-            name = _clean_text(lead.get("name"))
-            if name:
-                return name
-    return ""
-
-
 def _build_summary(protocol: dict[str, Any], site_name: str, status: str) -> str:
-    desc = protocol.get("descriptionModule") or {}
-    brief = _clean_text(desc.get("briefSummary")) if isinstance(desc, dict) else ""
-    if not brief:
-        brief = _clean_text(desc.get("detailedDescription")) if isinstance(desc, dict) else ""
-    if not brief:
-        return ""
-    brief = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", brief)
-    brief = re.sub(r"\s+", " ", brief).strip()
-    if len(brief) > 600:
-        brief = brief[:597].rstrip() + "..."
-    prefix = f"{site_name} ({status}): " if site_name and status else ""
-    return (prefix + brief).strip()
+    description = protocol.get("descriptionModule")
+    brief = ""
+    if isinstance(description, dict):
+        brief = _clean_text(description.get("briefSummary"))
+    conditions_mod = protocol.get("conditionsModule")
+    conditions = ""
+    if isinstance(conditions_mod, dict):
+        raw_conditions = conditions_mod.get("conditions")
+        if isinstance(raw_conditions, list):
+            cleaned = [_clean_text(c) for c in raw_conditions if _clean_text(c)]
+            conditions = ", ".join(cleaned[:5])
+    pieces = []
+    if brief:
+        pieces.append(brief)
+    if conditions:
+        pieces.append(f"Conditions: {conditions}.")
+    if site_name:
+        pieces.append(f"US site: {site_name}.")
+    if status:
+        pieces.append(f"Status: {status}.")
+    summary = " ".join(pieces).strip()
+    if len(summary) > 900:
+        summary = summary[:897].rstrip() + "..."
+    return summary
 
 
-def _match_upstream(record: dict[str, Any], upstream: list[dict[str, Any]]) -> list[str]:
-    ids: list[str] = []
-    if not upstream:
-        return ids
-    sponsor = str(record.get("sponsor", "")).lower()
-    site = str(record.get("site_name", "")).lower()
-    pi = str(record.get("principal_investigator", "")).lower()
-    vendor = str(record.get("device_vendor_used", "")).lower()
-    for up in upstream:
-        if not isinstance(up, dict):
+def _match_upstream_ids(
+    upstream_records: list[dict[str, Any]],
+    sponsor: str,
+    site_name: str,
+    pi: str,
+    vendor: str,
+) -> list[str]:
+    matched: list[str] = []
+    if not isinstance(upstream_records, list):
+        return matched
+    sponsor_l = sponsor.lower()
+    site_l = site_name.lower()
+    pi_l = pi.lower()
+    vendor_l = vendor.lower()
+    for rec in upstream_records:
+        if not isinstance(rec, dict):
             continue
-        up_sponsor = str(up.get("sponsor", "")).lower()
-        up_site = str(up.get("site_name", "")).lower()
-        up_pi = str(up.get("principal_investigator", "")).lower()
-        up_vendor = str(up.get("device_vendor", "")).lower()
-        matched = False
-        if sponsor and up_sponsor and sponsor == up_sponsor:
-            matched = True
-        if site and up_site and site == up_site:
-            matched = True
-        if pi and up_pi and pi == up_pi:
-            matched = True
-        if vendor and up_vendor and vendor == up_vendor:
-            matched = True
-        if matched:
-            for key in ("id", "record_id", "upstream_id", "nct_or_grant_id", "url"):
-                val = up.get(key)
-                if val:
-                    ids.append(str(val))
+        rec_sponsor = _clean_text(rec.get("sponsor")).lower()
+        rec_site = _clean_text(rec.get("site_name")).lower()
+        rec_pi = _clean_text(rec.get("principal_investigator")).lower()
+        rec_vendor = _clean_text(rec.get("device_vendor")).lower()
+        hit = False
+        if sponsor_l and rec_sponsor and (sponsor_l in rec_sponsor or rec_sponsor in sponsor_l):
+            hit = True
+        if site_l and rec_site and (site_l in rec_site or rec_site in site_l):
+            hit = True
+        if pi_l and rec_pi and (pi_l in rec_pi or rec_pi in pi_l):
+            hit = True
+        if vendor_l and rec_vendor and (vendor_l in rec_vendor or rec_vendor in vendor_l):
+            hit = True
+        if hit:
+            for key in ("nct_or_grant_id", "id", "record_id", "url"):
+                val = _clean_text(rec.get(key))
+                if val and val not in matched:
+                    matched.append(val)
                     break
-    return ids
+    return matched
 
 
 def _parse_studies(payload: Any) -> list[dict[str, Any]]:
-    if not isinstance(payload, dict):
-        return []
-    studies = payload.get("studies")
-    if not isinstance(studies, list):
-        return []
-    return [s for s in studies if isinstance(s, dict)]
-
-
-def _record_from_study(study: dict[str, Any]) -> dict[str, Any] | None:
-    protocol = study.get("protocolSection")
-    if not isinstance(protocol, dict):
-        return None
-
-    ident = protocol.get("identificationModule") or {}
-    status_mod = protocol.get("statusModule") or {}
-    sponsor_mod = protocol.get("sponsorCollaboratorsModule") or {}
-    contacts = protocol.get("contactsLocationsModule") or {}
-
-    nct_id = _clean_text(ident.get("nctId")) if isinstance(ident, dict) else ""
-    if not nct_id:
-        return None
-
-    title = ""
-    if isinstance(ident, dict):
-        title = _clean_text(ident.get("briefTitle")) or _clean_text(ident.get("officialTitle"))
-    if not title:
-        return None
-
-    status = _clean_text(status_mod.get("overallStatus")) if isinstance(status_mod, dict) else ""
-    if not status:
-        status = "Unknown"
-
-    sponsor = ""
-    if isinstance(sponsor_mod, dict):
-        lead = sponsor_mod.get("leadSponsor") or {}
-        if isinstance(lead, dict):
-            sponsor = _clean_text(lead.get("name"))
-    if not sponsor and isinstance(ident, dict):
-        sponsor = _clean_text(ident.get("organization"))
-    if not sponsor:
-        sponsor = "Unknown"
-
-    locations = contacts.get("locations") if isinstance(contacts, dict) else None
-    us_locations: list[dict[str, Any]] = []
-    if isinstance(locations, list):
-        for loc in locations:
-            if isinstance(loc, dict) and _is_us_location(loc):
-                us_locations.append(loc)
-
-    if not us_locations:
-        return None
-
-    site_names: list[str] = []
-    for loc in us_locations:
-        name = _location_site_name(loc)
-        if name and name not in site_names:
-            site_names.append(name)
-    site_name = "; ".join(site_names[:3]) if site_names else ""
-    if not site_name:
-        return None
-
-    pi = _extract_pi(protocol)
-    vendor = _extract_vendor(protocol)
-    funding = _extract_funding(protocol)
-    summary = _build_summary(protocol, site_name, status)
-    if not summary:
-        return None
-
-    url = f"https://clinicaltrials.gov/study/{nct_id}"
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        return None
-
-    record: dict[str, Any] = {
-        "title": title,
-        "url": url,
-        "summary": summary,
-        "nct_or_grant_id": nct_id,
-        "sponsor": sponsor,
-        "site_name": site_name,
-        "recruitment_status": status,
-    }
-    if pi:
-        record["principal_investigator"] = pi
-    if vendor:
-        record["device_vendor_used"] = vendor
-    if funding:
-        record["funding_source"] = funding
-
-    start_date = ""
-    if isinstance(status_mod, dict):
-        start_struct = status_mod.get("startDateStruct") or {}
-        if isinstance(start_struct, dict):
-            start_date = _iso_date(start_struct.get("date"))
-    if start_date:
-        record["start_date"] = start_date
-
-    return record
+    if isinstance(payload, dict):
+        studies = payload.get("studies")
+        if isinstance(studies, list):
+            return [s for s in studies if isinstance(s, dict)]
+    if isinstance(payload, list):
+        return [s for s in payload if isinstance(s, dict)]
+    return []
 
 
 async def fetch(http_client) -> list[dict[str, object]]:
-    records: list[dict[str, object]] = []
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": "DeltaArgus-TopicEngineer/1.0",
+    }
     try:
-        resp = await http_client.get(API_URL, headers=HEADERS)
+        resp = await http_client.get(API_URL, headers=headers)
     except Exception:
         return []
 
@@ -338,22 +244,79 @@ async def fetch(http_client) -> list[dict[str, object]]:
     if not studies:
         return []
 
-    upstream = getattr(http_client, "upstream_records", []) or []
-    if not isinstance(upstream, list):
-        upstream = []
+    upstream_records = getattr(http_client, "upstream_records", []) or []
+    results: list[dict[str, object]] = []
 
-    seen: set[str] = set()
     for study in studies:
-        rec = _record_from_study(study)
-        if not rec:
+        protocol = study.get("protocolSection")
+        if not isinstance(protocol, dict):
             continue
-        key = str(rec.get("nct_or_grant_id", ""))
-        if not key or key in seen:
-            continue
-        seen.add(key)
-        matched = _match_upstream(rec, upstream)
-        if matched:
-            rec["upstream_grant_ids"] = matched
-        records.append(rec)
 
-    return records
+        ident = protocol.get("identificationModule")
+        status_mod = protocol.get("statusModule")
+        sponsor_mod = protocol.get("sponsorCollaboratorsModule")
+        contacts_mod = protocol.get("contactsLocationsModule")
+
+        if not isinstance(ident, dict) or not isinstance(status_mod, dict):
+            continue
+
+        nct_id = _clean_text(ident.get("nctId"))
+        if not nct_id:
+            continue
+
+        overall_status = _clean_text(status_mod.get("overallStatus")).upper()
+        if overall_status not in ALLOWED_STATUSES:
+            continue
+
+        locations = contacts_mod.get("locations") if isinstance(contacts_mod, dict) else None
+        site_name = _extract_us_site(locations)
+        if not site_name:
+            continue
+
+        lead_sponsor = sponsor_mod.get("leadSponsor") if isinstance(sponsor_mod, dict) else None
+        sponsor_name = ""
+        funding_source = ""
+        if isinstance(lead_sponsor, dict):
+            sponsor_name = _clean_text(lead_sponsor.get("name"))
+            funding_source = _clean_text(lead_sponsor.get("class"))
+        if not sponsor_name:
+            sponsor_name = _clean_text(ident.get("organization"))
+        if not sponsor_name:
+            continue
+
+        title = _clean_text(ident.get("briefTitle")) or _clean_text(ident.get("officialTitle"))
+        if not title:
+            continue
+
+        pi = _extract_pi(protocol)
+        summary = _build_summary(protocol, site_name, overall_status)
+        if not summary:
+            summary = f"{title} — US site: {site_name}. Status: {overall_status}."
+
+        vendor = _extract_vendor(f"{title} {summary}")
+
+        record: dict[str, object] = {
+            "title": title,
+            "url": f"https://clinicaltrials.gov/study/{nct_id}",
+            "summary": summary,
+            "nct_or_grant_id": nct_id,
+            "sponsor": sponsor_name,
+            "site_name": site_name,
+            "recruitment_status": overall_status,
+        }
+        if pi:
+            record["principal_investigator"] = pi
+        if vendor:
+            record["device_vendor_used"] = vendor
+        if funding_source:
+            record["funding_source"] = funding_source
+
+        matched_ids = _match_upstream_ids(
+            upstream_records, sponsor_name, site_name, pi, vendor
+        )
+        if matched_ids:
+            record["upstream_grant_ids"] = matched_ids
+
+        results.append(record)
+
+    return results
