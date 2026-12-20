@@ -1,0 +1,15 @@
+{
+  "ticket_id": "tkt_create_arc_grants_registry_20261220104834",
+  "topic_id": "arc_grants_registry",
+  "outcome": "FAILED",
+  "new_version": null,
+  "active_tier": "L0a",
+  "metrics": {
+    "steps_used": 8,
+    "cost_usd": 0.004831,
+    "sample_count": 0,
+    "required_fill_rate": 0.0
+  },
+  "git_commit": null,
+  "human_action_required": null
+}

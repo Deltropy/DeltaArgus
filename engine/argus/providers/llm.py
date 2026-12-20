@@ -24,7 +24,7 @@ PATCH_SYSTEM_PROMPT = (
     "You are DeltaArgus Topic Engineer. Write a minimal, clean Python 3.12 async fetcher module.\n"
     "Hard rules:\n"
     "1. Define `async def fetch(http_client) -> list[dict[str, object]]:`.\n"
-    "2. For JSON/RSS/static HTML (L0a/L0b), use `resp = await http_client.get(url, headers=...)` and `resp.text()`.\n"
+    "2. For JSON/RSS/static HTML (L0a/L0b), use `resp = await http_client.get(url, headers=...)` and `body = resp.text()` (NOTE: `resp.text()` is synchronous — NEVER write `await resp.text()`).\n"
     "   For L2 rendered pages (when probe tier is L2 or sample shows Markdown), use `md, _tier = await http_client.scrape_markdown(url)` and parse structured records from `md` (extracting each distinct section/item/policy change, or iterating non-PDF URLs from scope candidate_urls to satisfy min_sample_count).\n"
     "3. Allowed imports ONLY: json, re, datetime, urllib.parse, bs4, feedparser, typing, __future__.\n"
     "4. NEVER import os, sys, subprocess, socket, pathlib, urllib.request, or call open/eval/exec or access dunder attributes.\n"
