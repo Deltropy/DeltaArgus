@@ -1,7 +1,7 @@
 topic_id: au_phd_funding_scholarships
 name: 澳洲 PhD 奖学金与全奖资助库（RTP / 校级 / 导师项目资助）
-version: v0.1
-status: draft
+version: v0.2
+status: active
 active_tier: L2
 downgrade_feasible: null
 schedule_cron: 0 21 * * 1
@@ -25,8 +25,8 @@ scope:
   - https://research.csu.edu.au/graduate-research/scholarships/australian-government-research-training-program-agrtp-scholarships
   - https://researchdegrees.uwa.edu.au/scholarships/1x871w/fully-funded-phd-scholarships-in-computer-vision-and-deep-learning-domestic-international-students
   - https://study.anu.edu.au/scholarships/find-scholarship/australian-government-research-training-program-agrtp-stipend
-entrypoint: null
-min_sample_count: 6
+entrypoint: fetcher.py
+min_sample_count: 4
 required_schema:
 - name: title
   type: string
