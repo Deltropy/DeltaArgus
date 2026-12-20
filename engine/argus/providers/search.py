@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -225,6 +227,130 @@ class FirecrawlScrapeClient:
             markdown=str(inner.get("markdown") or ""),
             title=str(meta["title"]) if meta.get("title") else None,
             status_code=int(meta.get("statusCode") or 200),
+            cost_usd=cost,
+            reused=reused,
+        )
+
+
+_JINA_CONTENT_MARKER = "\nMarkdown Content:\n"
+_JINA_TITLE_RE = re.compile(r"^Title:\s*(.*)$", re.IGNORECASE | re.MULTILINE)
+_JINA_WARNING_RE = re.compile(
+    r"^Warning:.*(?:Target URL returned error [45]\d\d\b|requiring CAPTCHA).*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+class JinaReaderClient:
+    """L2 rendered Markdown reader via Jina Reader (`r.jina.ai`), adapted from AIHOT's jina.ts.
+
+    Works with an optional `JINA_API_KEY` (higher limits & token receipts) or keyless fallback.
+    Validates protocol warnings ONLY in Jina's header block (never in article body).
+    """
+
+    def __init__(
+        self,
+        *,
+        api_key: str | None = None,
+        base_url: str = "https://r.jina.ai",
+        ledger: PaidReceiptLedger | None = None,
+        timeout_sec: float = 45.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._api_key = api_key
+        self._base_url = base_url.rstrip("/")
+        self._ledger = ledger
+        self._timeout_sec = timeout_sec
+        self._transport = transport
+
+    async def scrape(
+        self,
+        url: str,
+        *,
+        return_format: str = "markdown",
+        cache_tolerance_sec: int | None = None,
+        remove_selector: str | None = None,
+    ) -> FirecrawlScrapeResult:
+        headers: dict[str, str] = {
+            "Accept": "text/plain",
+            "x-return-format": return_format,
+        }
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        if cache_tolerance_sec is not None and cache_tolerance_sec >= 0:
+            headers["x-cache-tolerance"] = str(cache_tolerance_sec)
+        if remove_selector:
+            headers["x-remove-selector"] = remove_selector
+
+        async def _raw_call() -> CallOutcome:
+            async with httpx.AsyncClient(timeout=self._timeout_sec, transport=self._transport) as client:
+                resp = await client.get(f"{self._base_url}/{url}", headers=headers)
+            if resp.status_code < 200 or resp.status_code >= 300:
+                spending = resp.status_code == 402 or (
+                    resp.status_code == 429 and "balance" in resp.text.lower()
+                )
+                raise ProviderRejectedError(
+                    f"jina HTTP {resp.status_code}: {resp.text[:300]}",
+                    status_code=resp.status_code,
+                    retryable=resp.status_code >= 500 or (resp.status_code == 429 and not spending),
+                    spending_refused=spending,
+                )
+            raw_tokens = resp.headers.get("x-usage-tokens")
+            tokens = int(raw_tokens) if raw_tokens and raw_tokens.isdigit() else 0
+            # ~¥0.36/1M tokens (~$0.05/1M tokens); 0 when keyless or usage header absent.
+            cost_usd = round((tokens / 1_000_000.0) * 0.05, 6) if (self._api_key and tokens > 0) else 0.0
+            return CallOutcome(
+                response={"text": resp.text[:2_000_000], "status": resp.status_code, "tokens": tokens},
+                cost_usd=cost_usd,
+            )
+
+        day_bucket = datetime.now(UTC).strftime("%Y-%m-%d")
+        if self._ledger is None:
+            out = await _raw_call()
+            data = out.response
+            reused = False
+            cost = out.cost_usd
+        else:
+            res = await self._ledger.execute(
+                ReceiptRequest(
+                    service="jina",
+                    purpose="l2_jina_read",
+                    identity={
+                        "url": url,
+                        "day": day_bucket,
+                        "format": return_format,
+                        "remove": remove_selector or "",
+                    },
+                ),
+                _raw_call,
+            )
+            data = res.response
+            reused = res.reused
+            tokens = int(data.get("tokens") or 0)
+            cost = 0.0 if reused else (
+                round((tokens / 1_000_000.0) * 0.05, 6) if (self._api_key and tokens > 0) else 0.0
+            )
+
+        raw = str(data.get("text") or "")
+        idx = raw.find(_JINA_CONTENT_MARKER)
+        header = raw[:idx] if idx >= 0 else ""
+        markdown = (raw[idx + len(_JINA_CONTENT_MARKER) :] if idx >= 0 else raw).strip()
+
+        if header:
+            warn = _JINA_WARNING_RE.search(header)
+            if warn:
+                raise ProviderRejectedError(
+                    f"jina target unavailable: {warn.group(0)}",
+                    status_code=502,
+                    retryable=False,
+                )
+
+        title_m = _JINA_TITLE_RE.search(header)
+        title = title_m.group(1).strip() if title_m and title_m.group(1).strip() else None
+        return FirecrawlScrapeResult(
+            url=url,
+            markdown=markdown,
+            title=title,
+            status_code=int(data.get("status") or 200),
             cost_usd=cost,
             reused=reused,
         )

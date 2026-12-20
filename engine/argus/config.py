@@ -31,6 +31,11 @@ class ArgusSettings:
     exa_mode: str
     exa_api_key: str | None
     firecrawl_api_key: str | None
+    jina_api_key: str | None = None
+    jina_base_url: str = "https://r.jina.ai"
+    socialdata_api_key: str | None = None
+    socialdata_base_url: str = "https://api.socialdata.tools"
+    aihot_base_url: str = "https://aihot.news"
 
     @classmethod
     def from_env(cls, repo_root: Path | None = None) -> ArgusSettings:
@@ -44,4 +49,9 @@ class ArgusSettings:
             exa_mode=os.environ.get("EXA_MODE", "keyless"),
             exa_api_key=os.environ.get("EXA_API_KEY") or None,
             firecrawl_api_key=os.environ.get("FIRECRAWL_API_KEY") or None,
+            jina_api_key=os.environ.get("JINA_API_KEY") or None,
+            jina_base_url=os.environ.get("JINA_BASE_URL", "https://r.jina.ai").rstrip("/"),
+            socialdata_api_key=os.environ.get("SOCIALDATA_API_KEY") or None,
+            socialdata_base_url=os.environ.get("SOCIALDATA_BASE_URL", "https://api.socialdata.tools").rstrip("/"),
+            aihot_base_url=os.environ.get("AIHOT_BASE_URL", "https://aihot.news").rstrip("/"),
         )

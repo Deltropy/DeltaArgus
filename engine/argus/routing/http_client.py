@@ -69,6 +69,7 @@ class GuardedHttpClient:
         private_hosts: Sequence[str] = (),
         transport: httpx.AsyncBaseTransport | None = None,
         l2_scraper: Any | None = None,
+        l2_fallback_scraper: Any | None = None,
     ) -> None:
         self._timeout_sec = timeout_sec
         self._max_bytes = max_bytes
@@ -77,10 +78,11 @@ class GuardedHttpClient:
         self._private_hosts = tuple(private_hosts)
         self._transport = transport
         self._l2_scraper = l2_scraper
+        self._l2_fallback_scraper = l2_fallback_scraper
         self.upstream_records: list[dict[str, Any]] = []
 
     async def scrape_markdown(self, url: str) -> tuple[str, str]:
-        """Fetch clean page text/markdown: tries L0a direct first, escalates to L2 Firecrawl on WAF/SPA."""
+        """Fetch clean page text/markdown with automatic L2 primary -> fallback failover (e.g. Firecrawl -> Jina)."""
         assert_public_url(
             url,
             allow_private=self._allow_private,
@@ -93,10 +95,15 @@ class GuardedHttpClient:
             )
             and self._transport is None,
         )
-        if self._l2_scraper is not None:
-            scraped = await self._l2_scraper.scrape(url)
-            if scraped.markdown.strip():
-                return str(scraped.markdown), "L2"
+        for scraper in (self._l2_scraper, self._l2_fallback_scraper):
+            if scraper is None:
+                continue
+            try:
+                scraped = await scraper.scrape(url)
+                if scraped.markdown.strip():
+                    return str(scraped.markdown), "L2"
+            except Exception:  # noqa: BLE001 - failover cleanly to fallback L2 renderer or direct L0a
+                continue
 
         resp = await self.get(url)
         body = resp.text()

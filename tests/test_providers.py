@@ -142,3 +142,60 @@ async def test_tavily_firecrawl_and_live_prober_with_receipts(tmp_path: Path) ->
         assert "M.Sc. Computer Science" in str(out.sample_records[0]["markdown"])
     finally:
         await db.close()
+
+
+async def test_jina_reader_header_warnings_and_l2_failover(tmp_path: Path) -> None:
+    import pytest
+
+    from argus.providers.search import JinaReaderClient
+    from argus.routing.http_client import GuardedHttpClient
+    from argus.storage.receipts import ProviderRejectedError
+
+    db = await open_db(tmp_path / "argus.db")
+
+    def jina_handler(request: httpx.Request) -> httpx.Response:
+        if "broken.example.com" in str(request.url):
+            return httpx.Response(
+                200,
+                text="Title: Error\nWarning: Target URL returned error 403: Forbidden\nMarkdown Content:\nBlocked",
+            )
+        assert request.headers.get("x-remove-selector") == "nav,footer"
+        return httpx.Response(
+            200,
+            headers={"x-usage-tokens": "2000"},
+            text=(
+                "Title: Clean Policy Page\n"
+                "URL Source: https://policy.example.gov/rules\n"
+                "\nMarkdown Content:\n"
+                "# Clean Policy Page\nNote: Warning: Target URL returned error 500 quoted in body is safe.\n"
+            ),
+        )
+
+    def failing_firecrawl(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(402, text="Payment Required: out of credits")
+
+    try:
+        ledger = PaidReceiptLedger(db)
+        jina = JinaReaderClient(
+            api_key="jina-test",
+            ledger=ledger,
+            transport=httpx.MockTransport(jina_handler),
+        )
+        res = await jina.scrape("https://policy.example.gov/rules", remove_selector="nav,footer")
+        assert res.title == "Clean Policy Page"
+        assert "quoted in body is safe" in res.markdown
+        assert res.cost_usd > 0.0
+
+        with pytest.raises(ProviderRejectedError, match="target unavailable"):
+            await jina.scrape("https://broken.example.com/403")
+
+        # Automatic L2 failover: Firecrawl 402 -> Jina Reader succeeds cleanly!
+        fc_dead = FirecrawlScrapeClient(api_key="fc-dead", transport=httpx.MockTransport(failing_firecrawl))
+        jina_plain = JinaReaderClient(transport=httpx.MockTransport(
+            lambda r: httpx.Response(200, text="Title: Fallback\n\nMarkdown Content:\n# Fallback OK")
+        ))
+        client = GuardedHttpClient(allow_private=True, l2_scraper=fc_dead, l2_fallback_scraper=jina_plain)
+        md, tier = await client.scrape_markdown("https://policy.example.gov/rules")
+        assert tier == "L2" and "Fallback OK" in md
+    finally:
+        await db.close()
