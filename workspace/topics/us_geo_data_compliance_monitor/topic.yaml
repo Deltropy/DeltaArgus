@@ -1,10 +1,10 @@
 topic_id: us_geo_data_compliance_monitor
 name: 地缘与数据合规红线监控（28 CFR Part 202 / HIPAA CSP / §524B / 21 CFR 807.40 / HGRAC）
-version: v0.1
-status: draft
+version: v0.2
+status: active
 role: policy_monitor
 active_tier: L0b
-downgrade_feasible: null
+downgrade_feasible: true
 schedule_cron: 0 3 * * *
 upstream_topic_id: null
 join_keys: []
@@ -44,7 +44,7 @@ scope:
   - HIPAA BAA
   - HGRAC
   - FASCSA
-entrypoint: null
+entrypoint: fetcher.py
 min_sample_count: 3
 required_schema:
 - name: title
