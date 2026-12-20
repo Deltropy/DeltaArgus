@@ -342,6 +342,12 @@ class ProjectArchitect:
             created_topics.append(prop.topic_id)
 
             if write_workspace:
+                html_candidates = [h.url for h in src.candidate_hits if not h.url.lower().endswith(".pdf")]
+                effective_min_samples = prop.min_sample_count
+                if prop.recommended_tier == AcquisitionTier.L2 and html_candidates:
+                    cap = len(html_candidates) - 1 if len(html_candidates) >= 3 else len(html_candidates)
+                    effective_min_samples = min(prop.min_sample_count, max(1, cap))
+
                 topic_cfg = TopicConfig(
                     topic_id=prop.topic_id,
                     name=prop.name,
@@ -358,7 +364,7 @@ class ProjectArchitect:
                         "candidate_urls": [h.url for h in src.candidate_hits],
                     },
                     entrypoint=None,
-                    min_sample_count=prop.min_sample_count,
+                    min_sample_count=effective_min_samples,
                     required_schema=prop.required_schema,
                     regression_guards=prop.regression_guards,
                 )

@@ -165,3 +165,27 @@ async def fetch(http_client):
         http_client=_FakeLiveClient(),  # type: ignore[arg-type]
     )
     assert res_good.passed
+
+
+def test_schema_verifier_rejects_soft_404_dead_pages() -> None:
+    topic = TopicConfig(
+        topic_id="soft404_check",
+        name="Soft 404 Check",
+        schedule_cron="0 * * * *",
+        min_sample_count=1,
+        required_schema=[
+            FieldContract(name="title", type="string", min_fill_rate=1.0),
+            FieldContract(name="url", type="url", min_fill_rate=1.0),
+            FieldContract(name="summary", type="string", min_fill_rate=1.0),
+        ],
+    )
+    dead_records = [
+        {
+            "title": "404",
+            "url": "https://uts.edu.au/scholarship/dead",
+            "summary": "Page not found We can't find the page you're looking for.",
+        }
+    ]
+    report = verify_records_against_topic(dead_records, topic)
+    assert not report.passed
+    assert any("soft-404" in v for v in report.violations)

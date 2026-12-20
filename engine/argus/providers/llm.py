@@ -227,18 +227,34 @@ class LLMPatchGenerator:
             f"</untrusted_web_content>\n\n"
             f"Write the complete Python fetcher module now."
         )
-        # Adaptive thinking: fast non-thinking on attempt 1; deep 16k reasoning only if VERIFY fails.
-        use_thinking: bool | None = False if attempt == 1 else None
-        max_toks = 4096 if attempt == 1 else 16384
-        reply = await self._llm.chat(
-            purpose="topic_engineer_patch",
-            system=PATCH_SYSTEM_PROMPT,
-            user=user_prompt,
-            max_tokens=max_toks,
-            thinking=use_thinking,
-            subject=f"ticket:{ticket.ticket_id}",
-            attempt_tag=f"patch-{attempt}",
-        )
+        # Adaptive thinking: fast non-thinking (8k) on attempts 1-2 since deterministic VERIFY
+        # already supplies exact error feedback; escalate to deep reasoning only on attempt >= 3,
+        # with automatic non-thinking fallback if reasoning hits max_tokens.
+        use_thinking: bool | None = False if attempt <= 2 else None
+        max_toks = 8192 if attempt <= 2 else 16384
+        try:
+            reply = await self._llm.chat(
+                purpose="topic_engineer_patch",
+                system=PATCH_SYSTEM_PROMPT,
+                user=user_prompt,
+                max_tokens=max_toks,
+                thinking=use_thinking,
+                subject=f"ticket:{ticket.ticket_id}",
+                attempt_tag=f"patch-{attempt}",
+            )
+        except ProviderRejectedError as exc:
+            if use_thinking is None and "finish_reason=length" in str(exc):
+                reply = await self._llm.chat(
+                    purpose="topic_engineer_patch",
+                    system=PATCH_SYSTEM_PROMPT,
+                    user=user_prompt,
+                    max_tokens=8192,
+                    thinking=False,
+                    subject=f"ticket:{ticket.ticket_id}",
+                    attempt_tag=f"patch-{attempt}-nothink",
+                )
+            else:
+                raise
         code = extract_python_block(reply.content)
         target_tier = probe.tier_used if probe.tier_used == AcquisitionTier.L2 else (
             AcquisitionTier.L0A if probe.tier_used == AcquisitionTier.L0A else AcquisitionTier.L0B

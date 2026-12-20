@@ -1,0 +1,15 @@
+{
+  "ticket_id": "tkt_create_au_phd_funding_scholarships_20261220102635",
+  "topic_id": "au_phd_funding_scholarships",
+  "outcome": "FAILED",
+  "new_version": null,
+  "active_tier": "L2",
+  "metrics": {
+    "steps_used": 0,
+    "cost_usd": 0.0,
+    "sample_count": 0,
+    "required_fill_rate": 0.0
+  },
+  "git_commit": null,
+  "human_action_required": null
+}
