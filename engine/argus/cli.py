@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from argus.config import ArgusSettings
-from argus.contracts import TicketEnvelope, TicketRequester, TicketType
+from argus.contracts import TicketEnvelope, TicketPriority, TicketRequester, TicketType
 from argus.fast_loop.event_bus import load_all_subscriptions
 from argus.fast_loop.runner import load_topic_config, run_topic_fast_loop
 from argus.providers.llm import LLMPatchGenerator, OpenAICompatLLM
@@ -190,16 +190,28 @@ async def _cmd_create_topic(
 
         now = datetime.now(UTC)
         prefix = "extend" if ticket_type == TicketType.TOPIC_EXTEND else "create"
-        ticket = TicketEnvelope(
-            ticket_id=f"tkt_{prefix}_{topic_id}_{now.strftime('%Y%m%d%H%M%S')}",
-            type=ticket_type,
-            topic_id=topic_id,
-            idempotency_key=f"{prefix}:{topic_id}:{now.strftime('%Y%m%d%H%M%S')}",
-            requester=TicketRequester(kind="project_architect", ref_id="cli"),
-            created_at=now,
-            payload={"instruction": instruction} if instruction else {},
-        )
-        await mailbox.enqueue(ticket)
+        # Avoid stacking duplicate TOPIC_CREATE tickets when onboard-project already queued one.
+        should_enqueue = True
+        if ticket_type == TicketType.TOPIC_CREATE:
+            async with db.execute(
+                "SELECT 1 FROM tickets WHERE topic_id=? AND type=? AND status='queued' LIMIT 1",
+                (topic_id, TicketType.TOPIC_CREATE.value),
+            ) as cur:
+                if await cur.fetchone() is not None:
+                    should_enqueue = False
+
+        if should_enqueue:
+            ticket = TicketEnvelope(
+                ticket_id=f"tkt_{prefix}_{topic_id}_{now.strftime('%Y%m%d%H%M%S')}",
+                type=ticket_type,
+                topic_id=topic_id,
+                idempotency_key=f"{prefix}:{topic_id}:{now.strftime('%Y%m%d%H%M%S')}",
+                priority=TicketPriority.URGENT if ticket_type == TicketType.TOPIC_EXTEND else TicketPriority.NORMAL,
+                requester=TicketRequester(kind="project_architect", ref_id="cli"),
+                created_at=now,
+                payload={"instruction": instruction} if instruction else {},
+            )
+            await mailbox.enqueue(ticket)
         claimed = await mailbox.claim_next(topic_id=topic_id)
         if claimed is None:
             print(json.dumps({"error": f"Topic {topic_id} actor is currently busy"}, ensure_ascii=False))
