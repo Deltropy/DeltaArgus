@@ -248,3 +248,62 @@ async def test_guarded_http_client_scrape_markdown_uses_l2_firecrawl() -> None:
     md, tier = await client.scrape_markdown("https://immi.homeaffairs.gov.au/189")
     assert tier == "L2"
     assert "subclass 189" in md
+
+
+async def test_stage2_automatic_open_api_discovery_probes_registry_domains(tmp_path: Path) -> None:
+    from argus.slow_loop.project_architect import DivergencePlan, UpstreamRegistryHypothesis
+
+    seen_queries: list[tuple[str, list[str] | None]] = []
+
+    def tavily_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        q = str(body.get("query") or "")
+        seen_queries.append((q, body.get("include_domains")))
+        if "REST API" in q:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "title": "openFDA 510(k) API",
+                            "url": "https://api.fda.gov/device/510k.json",
+                            "content": "JSON endpoint for FDA 510(k) clearances.",
+                            "score": 0.95,
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "title": "FDA Product Classification OEB",
+                        "url": "https://www.accessdata.fda.gov/scripts/cdrh/cfdocs/cfPCD/classification.cfm?ID=OEB",
+                        "content": "Lung CT CAD product code OEB.",
+                        "score": 0.90,
+                    }
+                ]
+            },
+        )
+
+    plan = DivergencePlan(
+        domain_diagnosis="MedTech US market entry",
+        upstream_registries=[
+            UpstreamRegistryHypothesis(
+                name="FDA 510(k) Registry",
+                why_upstream="Primary clearance ledger",
+                preferred_domains=[".fda.gov"],
+                recon_queries=["FDA product classification lung CT CAD OEB"],
+            )
+        ],
+    )
+    llm = OpenAICompatLLM(base_url="https://api.deepseek.com/v1", api_key="test", model="deepseek-flash")
+    tavily = TavilySearchClient(api_key="tvly-test", transport=httpx.MockTransport(tavily_handler))
+    arch = ProjectArchitect(workspace_root=tmp_path, llm=llm, tavily=tavily)
+
+    dossier = await arch.run_live_recon(plan, max_api_probes=2)
+    axes = [item.axis for item in dossier.items]
+    assert "api_discovery" in axes
+    assert "https://api.fda.gov/device/510k.json" in dossier.all_urls()
+    assert any(doms == ["fda.gov"] for _, doms in seen_queries)

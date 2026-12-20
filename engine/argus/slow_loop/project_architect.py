@@ -40,6 +40,7 @@ ReconAxis = Literal[
     "asymmetric_proxy",
     "disqualifier",
     "entity_portal",
+    "api_discovery",
 ]
 
 DIVERGE_SYSTEM_PROMPT = """You are DeltaArgus Research Strategist (Stage 1: 4-Axis Divergent Ideation).
@@ -483,6 +484,17 @@ def _clean_include_domains(preferred_domains: list[str]) -> list[str]:
 
 
 _API_SIGNAL_TOKENS = ("/api/", "dataportal.", "api.")
+_MULTI_PART_TLDS = (".gov.au", ".edu.au", ".gov.uk", ".ac.uk", ".gov.cn", ".edu.cn", ".go.jp", ".co.jp", ".co.uk")
+
+
+def _extract_registrable_domain(hostname: str) -> str:
+    host = hostname.strip().lower().rstrip(".")
+    if not host or "." not in host:
+        return ""
+    parts = host.split(".")
+    if any(host.endswith(suf) for suf in _MULTI_PART_TLDS) and len(parts) >= 3:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])
 
 
 def _score_hit_authority(
@@ -583,8 +595,14 @@ class ProjectArchitect:
         )
         return DivergencePlan.model_validate(raw), cost
 
-    async def run_live_recon(self, plan: DivergencePlan, *, max_queries: int = 10) -> ReconDossier:
-        """Stage 2: Execute targeted L1 searches across all 4 axes + entity portals to gather grounded evidence."""
+    async def run_live_recon(
+        self,
+        plan: DivergencePlan,
+        *,
+        max_queries: int = 10,
+        max_api_probes: int = 2,
+    ) -> ReconDossier:
+        """Stage 2: Execute targeted L1 searches across all 4 axes + entity portals + automatic Open-API probing."""
         if self._tavily is None:
             return ReconDossier(items=[])
 
@@ -637,6 +655,37 @@ class ProjectArchitect:
                     exclude_domains=_LOW_QUALITY_DOMAINS,
                 )
             items.append(ReconEvidenceItem(axis=axis, query=query, hits=hits))
+
+        # Stage 2b: Automatic Open-API discovery on top discovered registry/portal domains
+        # that haven't yet exposed an /api/ or api.* endpoint in the initial recon pass.
+        if max_api_probes > 0:
+            domains_with_api: set[str] = set()
+            candidate_domains: list[str] = []
+            for item in items:
+                for h in item.hits:
+                    parsed = urlsplit(h.url)
+                    host = (parsed.hostname or "").lower()
+                    reg_dom = _extract_registrable_domain(host)
+                    if not reg_dom:
+                        continue
+                    full_u = f"{host}{parsed.path.lower()}"
+                    if any(tok in full_u for tok in _API_SIGNAL_TOKENS):
+                        domains_with_api.add(reg_dom)
+                    elif item.axis in ("upstream_registry", "entity_portal") and reg_dom not in candidate_domains:
+                        candidate_domains.append(reg_dom)
+
+            api_targets = [d for d in candidate_domains if d not in domains_with_api][:max_api_probes]
+            for dom in api_targets:
+                api_query = f'{dom} "REST API" OR "JSON API" OR "/api/v" OR "open data API" endpoint'
+                api_hits = await self._tavily.search(
+                    api_query,
+                    max_results=3,
+                    include_domains=[dom],
+                    exclude_domains=_LOW_QUALITY_DOMAINS,
+                )
+                if api_hits:
+                    items.append(ReconEvidenceItem(axis="api_discovery", query=api_query, hits=api_hits))
+
         return ReconDossier(items=items)
 
     async def converge_blueprint(
