@@ -1,6 +1,6 @@
 topic_id: au_phd_funding_scholarships
 name: 澳洲 PhD 奖学金与全奖资助库（RTP / 校级 / 导师项目资助）
-version: v0.2
+version: v0.3
 status: active
 active_tier: L2
 downgrade_feasible: null
