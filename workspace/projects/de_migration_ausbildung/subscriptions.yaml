@@ -1,0 +1,9 @@
+project_id: de_migration_ausbildung
+edges:
+  - topic_id: de_ba_jobs
+    weight: 2.5
+    filter_expr:
+      job_type: "ausbildung"
+      keywords: ["Pflege", "Fachinformatiker", "Ausbildung"]
+    trigger_on: ["material_diff", "new_item"]
+    cooldown_minutes: 360

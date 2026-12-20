@@ -1,0 +1,112 @@
+# Capability Registry: declares cost, coverage, and health for L0a-L3 tools.
+capabilities:
+  - id: http_direct
+    tier: L0a
+    cost_level: free
+    unit_cost_usd: 0.0
+    coverage:
+      domains: ["*"]
+      regions: ["global"]
+      languages: ["*"]
+    features:
+      - rss_atom
+      - rest_json
+      - native_markdown_negotiation
+      - nextjs_rsc_flight
+      - html_window_json
+      - etag_304_conditional
+    health:
+      success_rate_7d: 1.0
+      avg_latency_ms: 350
+
+  - id: http_impersonate_adaptive
+    tier: L0b
+    cost_level: free
+    unit_cost_usd: 0.0
+    coverage:
+      domains: ["*"]
+      regions: ["global"]
+      languages: ["*"]
+    features:
+      - curl_cffi_tls_ja4
+      - scrapling_adaptive_dom
+      - scoped_cookie_injection
+    health:
+      success_rate_7d: 1.0
+      avg_latency_ms: 600
+
+  - id: tavily_search
+    tier: L1
+    cost_level: medium_api
+    unit_cost_usd: 0.008
+    coverage:
+      domains: ["*"]
+      regions: ["global", "de", "cn", "us"]
+      languages: ["en", "de", "zh"]
+    features:
+      - agent_optimized_search
+      - clean_snippets
+    health:
+      success_rate_7d: 1.0
+      avg_latency_ms: 900
+
+  - id: exa_keyless_search
+    tier: L1
+    cost_level: free
+    unit_cost_usd: 0.0
+    coverage:
+      domains: ["research", "policy", "official_portals"]
+      regions: ["global"]
+      languages: ["en", "de"]
+    features:
+      - semantic_discovery
+      - keyless_mcp_endpoint
+    health:
+      success_rate_7d: 1.0
+      avg_latency_ms: 1500
+
+  - id: crawl4ai_local
+    tier: L2
+    cost_level: self_hosted_compute
+    unit_cost_usd: 0.0
+    coverage:
+      domains: ["*"]
+      regions: ["global"]
+      languages: ["*"]
+    features:
+      - js_spa_rendering
+      - clean_markdown
+    health:
+      success_rate_7d: 1.0
+      avg_latency_ms: 3500
+
+  - id: firecrawl_cloud
+    tier: L2
+    cost_level: paid_render
+    unit_cost_usd: 0.004
+    coverage:
+      domains: ["*"]
+      regions: ["global"]
+      languages: ["*"]
+    features:
+      - managed_anti_bot_render
+      - complex_pdf_extraction
+    health:
+      success_rate_7d: 1.0
+      avg_latency_ms: 4500
+
+  - id: patchright_local_cdp
+    tier: L3
+    cost_level: heavy_browser
+    unit_cost_usd: 0.0
+    coverage:
+      domains: ["*"]
+      regions: ["local_residential"]
+      languages: ["*"]
+    features:
+      - persistent_local_profile
+      - xhr_fetch_capture
+      - human_captcha_handoff
+    health:
+      success_rate_7d: 1.0
+      avg_latency_ms: 8000

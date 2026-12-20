@@ -1,0 +1,45 @@
+topic_id: de_daad_masters
+name: 德国 DAAD 国际硕士项目库
+version: v0.1
+status: draft
+active_tier: L3
+downgrade_feasible: null
+schedule_cron: "0 4 * * 1"
+scope:
+  region: DE
+  languages: ["en", "de"]
+  seed_url: https://www2.daad.de/deutschland/studienangebote/international-programmes/en/
+  target_degree: master
+entrypoint: null
+min_sample_count: 15
+required_schema:
+  - name: program_id
+    type: string
+    required: true
+    min_fill_rate: 1.0
+  - name: program_name
+    type: string
+    required: true
+    min_fill_rate: 0.98
+  - name: university
+    type: string
+    required: true
+    min_fill_rate: 0.98
+  - name: city
+    type: string
+    required: true
+    min_fill_rate: 0.90
+  - name: tuition_info
+    type: string
+    required: true
+    min_fill_rate: 0.85
+  - name: language_requirements
+    type: string
+    required: true
+    min_fill_rate: 0.85
+  - name: detail_url
+    type: url
+    required: true
+    min_fill_rate: 1.0
+regression_guards:
+  - "Must pass Detached Replay Check if downgraded from L3 to L0b"

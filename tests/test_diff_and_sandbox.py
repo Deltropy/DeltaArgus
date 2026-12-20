@@ -1,0 +1,111 @@
+"""Tests for canonical page diffing, claim grounding, AST sandbox guard, and schema verifier."""
+
+from __future__ import annotations
+
+from argus.contracts import AtomicClaim, FieldContract, GroundedCondition, TopicConfig
+from argus.fast_loop.diff import canonicalize_page_text, compute_line_diff, verify_grounded_claim
+from argus.sandbox.ast_guard import validate_fetcher_ast
+from argus.sandbox.verifier import verify_records_against_topic
+
+
+def test_canonical_hash_ignores_volatile_timestamps_counters_and_uuids() -> None:
+    html_a = """
+    <html><body>
+      <nav>Home | Jobs</nav>
+      <main>
+        <h1>Blue Card Threshold 2026</h1>
+        <p>Minimum annual gross salary is 45,300 EUR.</p>
+        <p>Last updated: 2026-12-20T10:00:00Z</p>
+        <p>1,234 users viewed today</p>
+        <p>request_id=abcdef1234567890</p>
+        <p>550e8400-e29b-41d4-a716-446655440000</p>
+      </main>
+      <footer>Copyright 2025</footer>
+    </body></html>
+    """
+    html_b = """
+    <html><body>
+      <nav>Home | Jobs | About</nav>
+      <main>
+        <h1>Blue Card Threshold 2026</h1>
+        <p>Minimum annual gross salary is 45,300 EUR.</p>
+        <p>Last updated: 2026-12-20T14:35:12Z</p>
+        <p>9,876 users viewed today</p>
+        <p>request_id=zzzzzz9999999999</p>
+        <p>11111111-2222-3333-4444-555555555555</p>
+      </main>
+      <footer>Copyright 2026</footer>
+    </body></html>
+    """
+    snap_a = canonicalize_page_text(html_a)
+    snap_b = canonicalize_page_text(html_b)
+    assert snap_a.sha256_hash == snap_b.sha256_hash
+    assert compute_line_diff(snap_a.text, snap_b.text) == ""
+
+    html_c = html_b.replace("45,300 EUR", "48,300 EUR")
+    snap_c = canonicalize_page_text(html_c)
+    assert snap_c.sha256_hash != snap_a.sha256_hash
+    diff = compute_line_diff(snap_a.text, snap_c.text)
+    assert "-Minimum annual gross salary is 45,300 EUR." in diff
+    assert "+Minimum annual gross salary is 48,300 EUR." in diff
+
+
+def test_verify_grounded_claim_drops_hallucinated_quotes() -> None:
+    source = "The EU Blue Card requires a minimum gross salary of 45,300 EUR. Bottleneck professions qualify at 41,041.80 EUR."
+    valid_claim = AtomicClaim(
+        subject="EU Blue Card",
+        predicate="min_salary_eur",
+        object_value="45300",
+        evidence_quote="requires a minimum gross salary of 45,300 EUR.",
+        conditions=[
+            GroundedCondition(quote="Bottleneck professions qualify at 41,041.80 EUR."),
+            GroundedCondition(quote="Paraphrased condition not verbatim in text"),
+        ],
+    )
+    checked = verify_grounded_claim(valid_claim, source)
+    assert checked is not None
+    assert len(checked.conditions) == 1
+    assert checked.conditions[0].quote == "Bottleneck professions qualify at 41,041.80 EUR."
+
+    hallucinated = valid_claim.model_copy(update={"evidence_quote": "invented quote not present"})
+    assert verify_grounded_claim(hallucinated, source) is None
+
+
+def test_ast_guard_blocks_dangerous_code_and_allows_safe_fetcher() -> None:
+    bad_code = "import os\nimport subprocess\nopen('/etc/passwd')\n"
+    res_bad = validate_fetcher_ast(bad_code)
+    assert not res_bad.ok
+    assert len(res_bad.violations) >= 3
+
+    dunder_escape = "x = ().__class__.__bases__\n"
+    assert not validate_fetcher_ast(dunder_escape).ok
+
+    good_code = "import json\nfrom urllib.parse import urlencode\nasync def fetch(http_client):\n    return []\n"
+    assert validate_fetcher_ast(good_code).ok
+
+
+def test_schema_verifier_enforces_fill_rate_and_types() -> None:
+    topic = TopicConfig(
+        topic_id="sample",
+        name="Sample",
+        schedule_cron="0 * * * *",
+        min_sample_count=2,
+        required_schema=[
+            FieldContract(name="id", type="string", min_fill_rate=1.0),
+            FieldContract(name="url", type="url", min_fill_rate=1.0),
+            FieldContract(name="published_at", type="date", min_fill_rate=0.5),
+        ],
+    )
+    good = [
+        {"id": "1", "url": "https://example.com/1", "published_at": "2026-12-20"},
+        {"id": "2", "url": "https://example.com/2", "published_at": None},
+    ]
+    assert verify_records_against_topic(good, topic).passed
+
+    bad = [
+        {"id": "1", "url": "not-a-url", "published_at": "2026-12-20"},
+        {"id": "2", "url": "https://example.com/2", "published_at": "2026-12-20"},
+    ]
+    report = verify_records_against_topic(bad, topic)
+    assert not report.passed
+    assert any("url" in v for v in report.violations)

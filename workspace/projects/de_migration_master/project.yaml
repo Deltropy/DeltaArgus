@@ -1,0 +1,8 @@
+project_id: de_migration_master
+name: 26岁转码去德国读研转技术移民
+goal: 持续跟踪德国英语授课 CS/数据相关硕士项目门槛、蓝卡与找工作签政策、以及德国 IT 岗位需求变化
+constraints:
+  language: ["English C1", "German A1"]
+  tuition_budget_eur_per_semester: 500
+  target_degree: Master
+owner_tags: ["germany", "master", "cs", "blue-card"]

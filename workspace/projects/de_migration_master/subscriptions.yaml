@@ -1,0 +1,16 @@
+project_id: de_migration_master
+edges:
+  - topic_id: de_daad_masters
+    weight: 2.0
+    filter_expr:
+      subjects: ["Computer Science", "Data Science", "Software Engineering"]
+      teaching_language: "English"
+    trigger_on: ["material_diff", "new_item"]
+    cooldown_minutes: 360
+  - topic_id: de_ba_jobs
+    weight: 1.2
+    filter_expr:
+      job_type: "skilled_jobs"
+      keywords: ["Software", "Backend", "Python", "Data"]
+    trigger_on: ["threshold_crossed"]
+    cooldown_minutes: 720

@@ -1,0 +1,118 @@
+"""Deterministic code-level schema & value sanity verifier for Topic Engineer VERIFY phase."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Any
+from urllib.parse import urlsplit
+
+from argus.contracts import FieldContract, TopicConfig
+
+
+@dataclass(frozen=True)
+class FieldCheckSummary:
+    field_name: str
+    valid_count: int
+    total_count: int
+    fill_rate: float
+    min_required_rate: float
+    passed: bool
+
+
+@dataclass(frozen=True)
+class VerificationReport:
+    passed: bool
+    sample_count: int
+    min_sample_count: int
+    required_fill_rate: float
+    field_summaries: list[FieldCheckSummary]
+    violations: list[str]
+
+
+def _is_valid_value(value: Any, field: FieldContract) -> bool:
+    if value is None:
+        return False
+    ftype = field.type
+    if ftype == "string":
+        if not isinstance(value, str) or not value.strip():
+            return False
+        return field.pattern is None or bool(re.search(field.pattern, value))
+    if ftype == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if ftype == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if ftype == "boolean":
+        return isinstance(value, bool)
+    if ftype == "array":
+        return isinstance(value, list) and len(value) > 0
+    if ftype == "object":
+        return isinstance(value, dict) and len(value) > 0
+    if ftype == "url":
+        if not isinstance(value, str) or not value.strip():
+            return False
+        parts = urlsplit(value.strip())
+        return parts.scheme in ("http", "https") and bool(parts.hostname)
+    if ftype == "date":
+        if isinstance(value, (date, datetime)):
+            return True
+        if not isinstance(value, str) or not value.strip():
+            return False
+        raw = value.strip().replace("Z", "+00:00")
+        try:
+            datetime.fromisoformat(raw)
+            return True
+        except ValueError:
+            try:
+                date.fromisoformat(raw[:10])
+                return len(raw) == 10
+            except ValueError:
+                return False
+    return False
+
+
+def verify_records_against_topic(
+    records: Sequence[Mapping[str, Any]],
+    topic: TopicConfig,
+) -> VerificationReport:
+    """Enforce min_sample_count, field type/value sanity, and protected min_fill_rate contracts."""
+    total = len(records)
+    violations: list[str] = []
+    if total < topic.min_sample_count:
+        violations.append(f"sample_count {total} < min_sample_count {topic.min_sample_count}")
+
+    summaries: list[FieldCheckSummary] = []
+    required_rates: list[float] = []
+
+    for field in topic.required_schema:
+        valid = sum(1 for rec in records if _is_valid_value(rec.get(field.name), field))
+        rate = (valid / total) if total > 0 else 0.0
+        ok = rate >= field.min_fill_rate if field.required else True
+        if field.required:
+            required_rates.append(rate)
+        if not ok:
+            violations.append(
+                f"field '{field.name}' fill_rate {rate:.3f} < required {field.min_fill_rate:.3f} ({valid}/{total})"
+            )
+        summaries.append(
+            FieldCheckSummary(
+                field_name=field.name,
+                valid_count=valid,
+                total_count=total,
+                fill_rate=round(rate, 4),
+                min_required_rate=field.min_fill_rate,
+                passed=ok,
+            )
+        )
+
+    avg_required_fill = (sum(required_rates) / len(required_rates)) if required_rates else 1.0
+    return VerificationReport(
+        passed=len(violations) == 0,
+        sample_count=total,
+        min_sample_count=topic.min_sample_count,
+        required_fill_rate=round(avg_required_fill, 4),
+        field_summaries=summaries,
+        violations=violations,
+    )

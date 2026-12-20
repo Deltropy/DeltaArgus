@@ -1,0 +1,47 @@
+topic_id: de_ba_jobs
+name: 德国联邦劳工局岗位与双元制职位库 (BA Jobsuche)
+version: v0.1
+status: draft
+active_tier: L0a
+downgrade_feasible: null
+schedule_cron: "0 */6 * * *"
+scope:
+  region: DE
+  languages: ["de", "en"]
+  source_domain: rest.arbeitsagentur.de
+  api_endpoint: https://rest.arbeitsagentur.de/jobboerse/jobsuche-service/pc/v4/stellenangebote
+  covers: ["skilled_jobs", "ausbildung"]
+entrypoint: fetcher.py
+min_sample_count: 10
+required_schema:
+  - name: refnr
+    type: string
+    required: true
+    min_fill_rate: 1.0
+  - name: title
+    type: string
+    required: true
+    min_fill_rate: 0.98
+  - name: employer
+    type: string
+    required: true
+    min_fill_rate: 0.90
+  - name: location_city
+    type: string
+    required: true
+    min_fill_rate: 0.90
+  - name: job_type
+    type: string
+    required: true
+    min_fill_rate: 0.95
+  - name: published_at
+    type: date
+    required: true
+    min_fill_rate: 0.90
+  - name: url
+    type: url
+    required: true
+    min_fill_rate: 1.0
+regression_guards:
+  - "refnr must remain non-empty string for idempotent deduplication"
+  - "both skilled_jobs and ausbildung categories must be preserved"

@@ -1,0 +1,156 @@
+"""CLI entrypoint for DeltaArgus (`python -m argus ...`)."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+from dataclasses import asdict
+from pathlib import Path
+
+from argus.config import ArgusSettings
+from argus.fast_loop.event_bus import load_all_subscriptions
+from argus.fast_loop.runner import load_topic_config, run_topic_fast_loop
+from argus.providers.llm import OpenAICompatLLM
+from argus.providers.search import ExaKeylessClient, FirecrawlScrapeClient, TavilySearchClient
+from argus.slow_loop.memory_curator import promote_to_strategies
+from argus.storage.db import open_db
+from argus.storage.receipts import PaidReceiptLedger
+
+
+def _default_repo_root() -> Path:
+    return Path.cwd()
+
+
+async def _cmd_run_topic(repo_root: Path, topic_id: str) -> int:
+    db = await open_db(repo_root / "data" / "argus.db")
+    try:
+        summary = await run_topic_fast_loop(
+            workspace_root=repo_root / "workspace",
+            streams_root=repo_root / "data" / "streams",
+            db=db,
+            topic_id=topic_id,
+        )
+        print(json.dumps(asdict(summary), ensure_ascii=False, indent=2, default=str))
+        return 0 if summary.verification.passed else 2
+    finally:
+        await db.close()
+
+
+def _cmd_list_workspace(repo_root: Path) -> int:
+    ws = repo_root / "workspace"
+    topics = [
+        load_topic_config(ws, p.parent.name).model_dump(mode="json")
+        for p in sorted((ws / "topics").glob("*/topic.yaml"))
+    ]
+    subs = [s.model_dump(mode="json") for s in load_all_subscriptions(ws)]
+    print(json.dumps({"topics": topics, "subscriptions": subs}, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_curate_memory(repo_root: Path, *, min_occurrences: int, apply: bool) -> int:
+    promoted = promote_to_strategies(
+        repo_root / "workspace",
+        min_occurrences=min_occurrences,
+        dry_run=not apply,
+    )
+    print(
+        json.dumps(
+            {"applied": apply, "candidates": [asdict(c) for c in promoted]},
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    return 0
+
+
+async def _cmd_check_providers(repo_root: Path) -> int:
+    settings = ArgusSettings.from_env(repo_root)
+    db = await open_db(repo_root / "data" / "argus.db")
+    results: dict[str, object] = {}
+    try:
+        ledger = PaidReceiptLedger(db)
+        if settings.llm_api_key:
+            try:
+                llm = OpenAICompatLLM(
+                    base_url=settings.llm_base_url,
+                    api_key=settings.llm_api_key,
+                    model=settings.llm_model,
+                    ledger=ledger,
+                )
+                r = await llm.chat(
+                    purpose="provider_smoke",
+                    system="Reply with exactly OK.",
+                    user="ping",
+                    max_tokens=8,
+                )
+                results["llm"] = {"ok": True, "model": r.model, "reply": r.content.strip(), "reused": r.reused}
+            except Exception as exc:  # noqa: BLE001
+                results["llm"] = {"ok": False, "error": str(exc)[:180]}
+        else:
+            results["llm"] = {"ok": False, "error": "LLM_API_KEY missing"}
+
+        if settings.tavily_api_key:
+            try:
+                tavily = TavilySearchClient(api_key=settings.tavily_api_key, ledger=ledger)
+                hits = await tavily.search("DAAD international programmes Germany", max_results=2)
+                results["tavily"] = {"ok": True, "hits": len(hits), "top_url": hits[0].url if hits else None}
+            except Exception as exc:  # noqa: BLE001
+                results["tavily"] = {"ok": False, "error": str(exc)[:180]}
+        else:
+            results["tavily"] = {"ok": False, "error": "TAVILY_API_KEY missing"}
+
+        if settings.firecrawl_api_key:
+            try:
+                fc = FirecrawlScrapeClient(api_key=settings.firecrawl_api_key, ledger=ledger)
+                scraped = await fc.scrape("https://example.com")
+                results["firecrawl"] = {
+                    "ok": bool(scraped.markdown.strip()),
+                    "title": scraped.title,
+                    "chars": len(scraped.markdown),
+                    "reused": scraped.reused,
+                }
+            except Exception as exc:  # noqa: BLE001
+                results["firecrawl"] = {"ok": False, "error": str(exc)[:180]}
+        else:
+            results["firecrawl"] = {"ok": False, "error": "FIRECRAWL_API_KEY missing"}
+
+        try:
+            exa = ExaKeylessClient()
+            raw = await exa.search("Germany EU Blue Card 2026", num_results=1)
+            results["exa_keyless"] = {"ok": len(raw) > 0, "chars": len(raw)}
+        except Exception as exc:  # noqa: BLE001
+            results["exa_keyless"] = {"ok": False, "error": str(exc)[:160]}
+
+        print(json.dumps(results, ensure_ascii=False, indent=2))
+        return 0
+    finally:
+        await db.close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="argus", description="DeltaArgus Adaptive Research Engine CLI")
+    parser.add_argument("--root", type=Path, default=_default_repo_root(), help="Repository root directory")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_run = sub.add_parser("run-topic", help="Execute a Topic's deterministic L0 fast loop")
+    p_run.add_argument("topic_id", help="Topic ID under workspace/topics/")
+
+    sub.add_parser("list-workspace", help="Validate and list configured Topics and Project subscriptions")
+    sub.add_parser("check-providers", help="Verify DeepSeek LLM, Tavily, Firecrawl, and Exa keyless connectivity")
+
+    p_mem = sub.add_parser("curate-memory", help="Scan run logs and promote recurring heuristics")
+    p_mem.add_argument("--min-occurrences", type=int, default=3)
+    p_mem.add_argument("--apply", action="store_true", help="Write promotions into workspace/memory/STRATEGIES.md")
+
+    args = parser.parse_args(argv)
+    root = args.root.resolve()
+    if args.command == "run-topic":
+        return asyncio.run(_cmd_run_topic(root, args.topic_id))
+    if args.command == "list-workspace":
+        return _cmd_list_workspace(root)
+    if args.command == "check-providers":
+        return asyncio.run(_cmd_check_providers(root))
+    if args.command == "curate-memory":
+        return _cmd_curate_memory(root, min_occurrences=args.min_occurrences, apply=args.apply)
+    return 1

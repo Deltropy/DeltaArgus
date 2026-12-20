@@ -1,0 +1,8 @@
+project_id: de_migration_ausbildung
+name: 零德语起步走德国双元制 (Ausbildung)
+goal: 持续跟踪德国双元制（护理/IT）空缺岗位、雇主语言门槛及学徒签证/转正政策变化
+constraints:
+  current_german: A0
+  target_german: B1-B2
+  preferred_fields: ["Pflege", "Fachinformatiker"]
+owner_tags: ["germany", "ausbildung", "nursing", "it"]

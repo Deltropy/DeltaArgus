@@ -1,0 +1,28 @@
+# Runtime data & append-only streams (decoupled from Git workspace)
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Local secrets & browser state (never commit cookies or API keys)
+.env
+.env.*
+!.env.example
+.chrome-profile/
+.browser-profiles/
+
+# Python / uv / tooling
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# OS & editor junk
+.DS_Store
+.vscode/
+.idea/
