@@ -1,0 +1,15 @@
+{
+  "ticket_id": "tkt_create_clinical_trials_site_enrichment_20261220111011",
+  "topic_id": "clinical_trials_site_enrichment",
+  "outcome": "READY",
+  "new_version": "v0.2",
+  "active_tier": "L0a",
+  "metrics": {
+    "steps_used": 4,
+    "cost_usd": 0.002116,
+    "sample_count": 5,
+    "required_fill_rate": 1.0
+  },
+  "git_commit": "1eaceac",
+  "human_action_required": null
+}
