@@ -1,14 +1,14 @@
-"""Project Architect (consumer-side agent): decomposes broad goals into Topics, L1-verified seeds, Subscriptions, and Tickets."""
+"""Project Architect (consumer-side agent): 3-stage Diverge -> Recon -> Converge research architecture engine."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import yaml
@@ -25,25 +25,110 @@ from argus.contracts import (
     TicketRequester,
     TicketType,
     TopicConfig,
+    TopicRole,
 )
 from argus.providers.llm import OpenAICompatLLM
 from argus.providers.search import SearchHit, TavilySearchClient
 from argus.slow_loop.mailbox import TicketMailbox
+from argus.storage.receipts import ProviderRejectedError
 
 _JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*\n([\s\S]*?)```", re.IGNORECASE)
 
-ARCHITECT_SYSTEM_PROMPT = """You are DeltaArgus Project Architect (consumer-side research architect).
-Your job: take a broad, ambiguous user goal and decompose it into a reusable Project <-> Topic Pub/Sub research architecture.
+ReconAxis = Literal[
+    "upstream_registry",
+    "taxonomy",
+    "asymmetric_proxy",
+    "disqualifier",
+    "entity_portal",
+]
+
+DIVERGE_SYSTEM_PROMPT = """You are DeltaArgus Research Strategist (Stage 1: 4-Axis Divergent Ideation).
+Your job: BEFORE choosing any Topics or webpages, dissect a broad, fuzzy user goal along FOUR orthogonal intelligence axes so the engine escapes superficial blog/listing search and uncovers institutional primary registries, insider taxonomies, asymmetric leverage, and fatal landmines.
+
+Think like a top investigative researcher & domain strategist. Do NOT list generic downstream webpages yet. Instead, generate testable Recon Hypotheses along ALL FOUR axes:
+
+1. **Axis 1 — Upstream Primary Registries (Money / Authority / Filing Ledgers)**
+   Ask: "In this domain, where are grants, budgets, licenses, procurements, clinical trials, patents, or official approvals recorded BEFORE public job/scholarship/news ads ever appear? Which official government or institutional data portals, open APIs, or searchable registries hold that upstream ledger?"
+   Provide concrete `recon_queries` targeting official portals/APIs/exports (using official local terminology).
+
+2. **Axis 2 — Institutional Taxonomies & Insider Codes**
+   Ask: "What official classification codes, ID naming conventions, scheme acronyms, or geographic/jurisdictional boundary lists do insiders use to query this system (instead of generic keywords)?"
+   Provide `recon_queries` that retrieve the ACTUAL exact official code tables, scheme abbreviations, or boundary definitions.
+
+3. **Axis 3 — Asymmetric Leverage & Proxy Signals**
+   Ask: "Given the user's specific assets (strengths) and hard constraints (weaknesses/budget/timeline), what crowded mainstream path does everyone else chase? What lower-competition, higher-conversion indirect proxy signals or target roles/locations/channels give an unfair advantage?"
+   Examples of general patterns (adapt strictly to the user's actual domain): secondary/co-investigator roles instead of saturated leads; designated regional/secondary jurisdictions or campuses instead of congested hubs; bulk-hiring consortiums/centers instead of single competitive fellowships; interdisciplinary funding pools.
+   Provide `recon_queries` to verify the concrete entities, institutions, or structured portals behind those asymmetric edges.
+
+4. **Axis 4 — Adversarial Disqualifiers (Silent Deal-Breakers)**
+   Ask: "What hidden regulatory, visa/security, geographic-boundary, eligibility, contractual-clawback, or role-authority traps could silently invalidate the user's goal even if they get an initial offer?"
+   For each disqualifier, propose a snake_case `detection_field` that downstream schemas must capture, plus `recon_queries` to verify official rules.
+
+5. **Institution / Entity Portal Recon**
+   Provide 1-3 `target_entity_recon_queries` to discover official institution-level structured portals (research repositories, funded-project directories, agency registries, state/local nomination lists) for cross-verification.
+
+Output ONLY a single valid ```json ... ``` object matching:
+{
+  "domain_diagnosis": "Concise diagnosis of the user's assets, constraints, core bottleneck, and why naive search fails.",
+  "upstream_registries": [
+    {
+      "name": "Registry or open-data portal concept",
+      "why_upstream": "Why signals land here first and beat downstream listings",
+      "preferred_domains": [".gov.xx", ".edu.xx"],
+      "recon_queries": ["official data portal / API / grant search query"]
+    }
+  ],
+  "institutional_taxonomies": [
+    {
+      "code_system": "Official code/classification/naming system",
+      "why_it_matters": "How these codes sharpen precision",
+      "recon_queries": ["query to retrieve exact official codes"]
+    }
+  ],
+  "asymmetric_proxies": [
+    {
+      "conventional_crowd_path": "What most applicants/researchers naively do",
+      "asymmetric_edge": "Higher-conversion, lower-competition proxy path tailored to this user",
+      "recon_queries": ["query to locate concrete entities/portals for this edge"]
+    }
+  ],
+  "adversarial_disqualifiers": [
+    {
+      "risk": "Specific fatal trap or silent disqualifier",
+      "detection_field": "snake_case_field_name",
+      "recon_queries": ["query to confirm official rule/boundary"]
+    }
+  ],
+  "target_entity_recon_queries": ["query for structured institution/portal entrypoints"]
+}
+"""
+
+CONVERGE_SYSTEM_PROMPT = """You are DeltaArgus Project Architect (Stage 3: Causal Convergence).
+You are given:
+- The user's broad goal & background;
+- Stage 1's 4-Axis Divergent Ideation plan;
+- Stage 2's LIVE web reconnaissance evidence inside <recon_evidence> (real URLs, official portals, exact codes, and rules retrieved moments ago);
+- Existing workspace Topics (reuse if matching region & domain).
+
+Your job: synthesize the recon evidence into a high-signal, minimal-cost, multi-hop Project <-> Topic research architecture.
 
 Strict Design Principles:
-1. Context Isolation: NEVER output HTML, CSS selectors, XPath, or scraping code. Focus strictly on research decomposition, authoritative information domains, schema contracts, and optimal L1 search queries.
-2. Topic Granularity Rule: Partition Topics by "same core authoritative sources + similar update cadence" (typically 3 to 5 Topics: e.g., shared policy/visa base, scholarship/funding channels, live PhD/job listings, eligibility/admissions requirements).
-3. Reuse First: Check existing workspace topics; reuse any that already fit instead of duplicating.
-4. No Hallucinated URLs: NEVER invent URLs from memory. Instead, provide 1-2 crisp, high-precision `search_queries` (in the target country's official language, e.g., English for Australia) so our L1 Search engine discovers live authoritative URLs.
-5. Realistic Schema & Sample Counts:
-   - For single official policy/guideline pages (diff monitoring), set `min_sample_count: 1` and `recommended_tier: "L2"`.
-   - For multi-item listing boards (scholarships, PhD vacancies, jobs), set `min_sample_count: 5` (or 3-10) and include `title`, `url` (type: url), and key domain fields.
-6. Output ONLY a single valid ```json ... ``` object matching this exact schema:
+1. **Upstream Primary Registry First**: Whenever <recon_evidence> reveals an official searchable database, open data portal, or JSON/export registry (e.g., government grant ledger, official registry portal), model it as a `role: "upstream_registry"` Topic! Prefer `L0a` or `L0b` if an open API/portal exists (or `L2` if JS-rendered), rather than scraping scattered secondary blog/listing pages.
+2. **Multi-Hop Causal Join (When Warranted)**: When an upstream registry emits entities (e.g., funded projects, organizations, lead/co-investigators) that need second-hop verification (e.g., active status, campus/region boundary, open seats, recent output on institution portals), create a `role: "entity_enrichment"` Topic that sets `upstream_topic_id` to the upstream Topic's `topic_id` and lists `join_keys` (e.g., `["institution", "co_investigators"]`).
+3. **Bake In Real Insider Taxonomies & Structural Filters**: Put the EXACT official codes, scheme prefixes, geographic/campus rules, and numeric thresholds verified in <recon_evidence> into `taxonomy_codes`, `search_queries`, `required_schema`, and `strategic_notes`.
+4. **Adversarial Disqualifiers as First-Class Contract**: Every fatal trap identified in Stage 1/2 MUST appear in `disqualifiers`, `regression_guards`, AND dedicated fields in `required_schema` (so bad records are filtered or flagged deterministically).
+5. **Grounded URLs Only — Zero Hallucination**:
+   - You MAY populate `verified_seed_urls` ONLY with exact URLs copied verbatim from <recon_evidence>. Any URL not verbatim in <recon_evidence> will be stripped.
+   - Always also provide 2-4 crisp `search_queries` (in the target jurisdiction's official language) for supplemental discovery.
+6. **Context Isolation**: NEVER output HTML, CSS selectors, XPath, or Python scraping code.
+7. **Topic Granularity**: Partition cleanly into 3-6 complementary Topics by source class & cadence (`upstream_registry`, `entity_enrichment`, `policy_monitor`, `listing_feed`).
+8. **Actionable `strategic_notes` (written in the user's language)**: Structure as clear Markdown covering:
+   - (1) Upstream Ledger & Official Code SOP (exact codes, ID patterns, numeric thresholds discovered in recon)
+   - (2) Asymmetric Leverage & Target Prioritization (why this beats the crowded path; specific entities/campuses/roles to target)
+   - (3) Adversarial Disqualifiers & Red-Line Checklist (fatal traps to screen out)
+   - (4) Multi-Hop Execution Roadmap (Hop 1 -> Hop 2 -> Policy Diff loop)
+
+Output ONLY a single valid ```json ... ``` object matching:
 {
   "project": {
     "project_id": "lowercase_snake_case_id",
@@ -52,32 +137,38 @@ Strict Design Principles:
     "constraints": {"key": "value"},
     "owner_tags": ["tag1", "tag2"]
   },
-  "strategic_notes": "Concise markdown analysis of key leverage points, hidden risks, and optimal research tracks tailored to the user's background.",
+  "strategic_notes": "Rich, evidence-grounded markdown playbook in the user's language.",
   "reuse_topics": ["existing_topic_id_if_any"],
   "new_topics": [
     {
       "topic_id": "lowercase_snake_case_id",
       "name": "Topic title",
+      "role": "upstream_registry | entity_enrichment | policy_monitor | listing_feed",
+      "upstream_topic_id": "optional_upstream_topic_id_or_null",
+      "join_keys": ["optional_join_field"],
       "schedule_cron": "0 4 * * 1",
-      "region": "AU",
+      "region": "XX",
       "languages": ["en"],
-      "recommended_tier": "L2",
+      "recommended_tier": "L0a | L0b | L2",
+      "verified_seed_urls": ["exact URL copied verbatim from <recon_evidence>"],
       "search_queries": ["official query 1", "official query 2"],
-      "preferred_domains": [".gov.au", ".edu.au"],
+      "preferred_domains": [".gov.xx", ".edu.xx"],
+      "taxonomy_codes": ["exact code 1", "exact code 2"],
       "min_sample_count": 3,
       "required_schema": [
         {"name": "title", "type": "string", "required": true, "min_fill_rate": 0.95},
         {"name": "url", "type": "url", "required": true, "min_fill_rate": 1.0},
         {"name": "summary", "type": "string", "required": true, "min_fill_rate": 0.85}
       ],
+      "disqualifiers": ["fatal trap / negative filter rule"],
       "regression_guards": ["key invariant to preserve"]
     }
   ],
   "subscriptions": [
     {
       "topic_id": "must_match_reused_or_new_topic_id",
-      "weight": 2.0,
-      "filter_expr": {"keywords": ["PhD", "Computer Science"]},
+      "weight": 2.5,
+      "filter_expr": {"keywords": ["..."], "exclude_keywords": ["..."]},
       "trigger_on": ["material_diff", "new_item"],
       "cooldown_minutes": 360
     }
@@ -87,17 +178,127 @@ Note: `trigger_on` MUST ONLY use values from ["material_diff", "new_item", "thre
 """
 
 
+class UpstreamRegistryHypothesis(BaseModel):
+    name: str = Field(min_length=1)
+    why_upstream: str = Field(min_length=1)
+    preferred_domains: list[str] = Field(default_factory=list)
+    recon_queries: list[str] = Field(default_factory=list)
+
+
+class TaxonomyHypothesis(BaseModel):
+    code_system: str = Field(min_length=1)
+    why_it_matters: str = Field(min_length=1)
+    recon_queries: list[str] = Field(default_factory=list)
+
+
+class AsymmetricProxyHypothesis(BaseModel):
+    conventional_crowd_path: str = Field(min_length=1)
+    asymmetric_edge: str = Field(min_length=1)
+    recon_queries: list[str] = Field(default_factory=list)
+
+
+class DisqualifierHypothesis(BaseModel):
+    risk: str = Field(min_length=1)
+    detection_field: str = Field(default="disqualifier_flag")
+    recon_queries: list[str] = Field(default_factory=list)
+
+
+class DivergencePlan(BaseModel):
+    domain_diagnosis: str = Field(min_length=1)
+    upstream_registries: list[UpstreamRegistryHypothesis] = Field(default_factory=list)
+    institutional_taxonomies: list[TaxonomyHypothesis] = Field(default_factory=list)
+    asymmetric_proxies: list[AsymmetricProxyHypothesis] = Field(default_factory=list)
+    adversarial_disqualifiers: list[DisqualifierHypothesis] = Field(default_factory=list)
+    target_entity_recon_queries: list[str] = Field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class ReconEvidenceItem:
+    axis: ReconAxis
+    query: str
+    hits: list[SearchHit] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class ReconDossier:
+    items: list[ReconEvidenceItem] = field(default_factory=list)
+
+    def all_urls(self) -> set[str]:
+        return {h.url for item in self.items for h in item.hits if h.url}
+
+    def hit_by_url(self) -> dict[str, SearchHit]:
+        mapping: dict[str, SearchHit] = {}
+        for item in self.items:
+            for h in item.hits:
+                if h.url and h.url not in mapping:
+                    mapping[h.url] = h
+        return mapping
+
+    def total_hits(self) -> int:
+        return sum(len(item.hits) for item in self.items)
+
+    def to_prompt_block(self, *, max_chars: int = 16000) -> str:
+        if not self.items:
+            return "(Live L1 recon unavailable; rely on Stage 1 hypotheses and leave verified_seed_urls empty.)"
+        lines: list[str] = []
+        seen_urls: set[str] = set()
+        for item in self.items:
+            lines.append(f"### [{item.axis}] Query: {item.query}")
+            if not item.hits:
+                lines.append("  (no results)")
+                continue
+            for h in item.hits[:4]:
+                dup_tag = " [seen]" if h.url in seen_urls else ""
+                seen_urls.add(h.url)
+                snippet = re.sub(r"\s+", " ", h.snippet).strip()[:280]
+                lines.append(f"- URL: {h.url}{dup_tag}")
+                lines.append(f"  Title: {h.title[:140]}")
+                if snippet:
+                    lines.append(f"  Snippet: {snippet}")
+        text = "\n".join(lines)
+        return text[:max_chars]
+
+    def to_markdown(self, plan: DivergencePlan) -> str:
+        parts = [
+            "# Project Architect — 4-Axis Divergence & Live Recon Dossier\n",
+            "## Domain Diagnosis\n",
+            plan.domain_diagnosis.strip() + "\n",
+            "## Stage 1 Hypotheses\n",
+            "### 1. Upstream Primary Registries",
+        ]
+        for reg in plan.upstream_registries:
+            parts.append(f"- **{reg.name}**: {reg.why_upstream} (domains: {', '.join(reg.preferred_domains)})")
+        parts.append("\n### 2. Institutional Taxonomies")
+        for tax in plan.institutional_taxonomies:
+            parts.append(f"- **{tax.code_system}**: {tax.why_it_matters}")
+        parts.append("\n### 3. Asymmetric Leverage & Proxy Signals")
+        for prx in plan.asymmetric_proxies:
+            parts.append(f"- Crowd: {prx.conventional_crowd_path} -> **Edge**: {prx.asymmetric_edge}")
+        parts.append("\n### 4. Adversarial Disqualifiers")
+        for dq in plan.adversarial_disqualifiers:
+            parts.append(f"- `{dq.detection_field}`: {dq.risk}")
+        parts.append("\n## Stage 2 Live L1 Recon Evidence\n")
+        parts.append(self.to_prompt_block(max_chars=30000))
+        return "\n".join(parts) + "\n"
+
+
 class ProposedTopic(BaseModel):
     topic_id: str = Field(min_length=1, pattern=r"^[a-z0-9_]+$")
     name: str = Field(min_length=1)
+    role: TopicRole = "listing_feed"
+    upstream_topic_id: str | None = None
+    join_keys: list[str] = Field(default_factory=list)
     schedule_cron: str = Field(default="0 4 * * 1")
     region: str = Field(default="global")
     languages: list[str] = Field(default_factory=lambda: ["en"])
     recommended_tier: AcquisitionTier = AcquisitionTier.L2
+    verified_seed_urls: list[str] = Field(default_factory=list)
     search_queries: list[str] = Field(min_length=1, max_length=6)
     preferred_domains: list[str] = Field(default_factory=list)
+    taxonomy_codes: list[str] = Field(default_factory=list)
     min_sample_count: int = Field(default=1, ge=1)
     required_schema: list[FieldContract] = Field(min_length=1)
+    disqualifiers: list[str] = Field(default_factory=list)
     regression_guards: list[str] = Field(default_factory=list)
 
 
@@ -126,42 +327,73 @@ class OnboardingResult:
     discovered_sources: dict[str, DiscoveredSource]
     enqueued_tickets: list[str]
     llm_cost_usd: float
+    divergence_plan: DivergencePlan | None = None
+    recon_dossier: ReconDossier | None = None
 
 
 _VALID_TRIGGERS = {"material_diff", "new_item", "threshold_crossed", "policy_change"}
 _VALID_FIELD_TYPES = {"string", "number", "integer", "boolean", "date", "url", "array", "object"}
+_VALID_ROLES = {"upstream_registry", "entity_enrichment", "policy_monitor", "listing_feed"}
+_VALID_TIERS = {t.value for t in AcquisitionTier}
 _ENUM_TYPE_RE = re.compile(r"^enum\[([^\]]+)\]$", re.IGNORECASE)
 
 
 def _normalize_blueprint_payload(raw_obj: dict[str, Any]) -> dict[str, Any]:
-    """Sanitize minor LLM phrasing drift (extra queries, enum[...] shorthand, trigger aliases)."""
+    """Sanitize minor LLM phrasing drift (extra queries, enum[...] shorthand, trigger/role/tier aliases)."""
     for topic in raw_obj.get("new_topics") or []:
         if not isinstance(topic, dict):
             continue
+        raw_role = str(topic.get("role") or "listing_feed").strip().lower()
+        topic["role"] = raw_role if raw_role in _VALID_ROLES else "listing_feed"
+
+        raw_tier = str(topic.get("recommended_tier") or "L2").strip()
+        if raw_tier not in _VALID_TIERS:
+            low_t = raw_tier.lower()
+            if "l0a" in low_t:
+                topic["recommended_tier"] = "L0a"
+            elif "l0b" in low_t:
+                topic["recommended_tier"] = "L0b"
+            elif "l1" in low_t:
+                topic["recommended_tier"] = "L1"
+            elif "l3" in low_t:
+                topic["recommended_tier"] = "L3"
+            else:
+                topic["recommended_tier"] = "L2"
+
+        if topic.get("upstream_topic_id") in ("", "null", "none", "None"):
+            topic["upstream_topic_id"] = None
+
         if isinstance(topic.get("search_queries"), list):
             topic["search_queries"] = [str(q).strip() for q in topic["search_queries"] if str(q).strip()][:6]
-        for field in topic.get("required_schema") or []:
-            if not isinstance(field, dict):
+        if not topic.get("search_queries"):
+            topic["search_queries"] = [str(topic.get("name") or topic.get("topic_id") or "official source")]
+
+        if isinstance(topic.get("verified_seed_urls"), list):
+            topic["verified_seed_urls"] = [str(u).strip() for u in topic["verified_seed_urls"] if str(u).strip()][:8]
+
+        for field_def in topic.get("required_schema") or []:
+            if not isinstance(field_def, dict):
                 continue
-            ftype = str(field.get("type") or "string").strip()
+            ftype = str(field_def.get("type") or "string").strip()
             if ftype in _VALID_FIELD_TYPES:
                 continue
             m = _ENUM_TYPE_RE.match(ftype)
             if m:
                 opts = [re.escape(o.strip()) for o in m.group(1).split(",") if o.strip()]
-                field["type"] = "string"
-                if opts and not field.get("pattern"):
-                    field["pattern"] = f"^({'|'.join(opts)})$"
+                field_def["type"] = "string"
+                if opts and not field_def.get("pattern"):
+                    field_def["pattern"] = f"^({'|'.join(opts)})$"
             elif ftype.lower() in ("float", "decimal"):
-                field["type"] = "number"
+                field_def["type"] = "number"
             elif ftype.lower() in ("int",):
-                field["type"] = "integer"
+                field_def["type"] = "integer"
             elif ftype.lower() in ("bool",):
-                field["type"] = "boolean"
-            elif ftype.lower() in ("list", "list[string]", "string[]"):
-                field["type"] = "array"
+                field_def["type"] = "boolean"
+            elif ftype.lower() in ("list", "list[string]", "string[]", "array[string]"):
+                field_def["type"] = "array"
             else:
-                field["type"] = "string"
+                field_def["type"] = "string"
+
     for sub in raw_obj.get("subscriptions") or []:
         if isinstance(sub, dict) and isinstance(sub.get("trigger_on"), list):
             mapped: list[str] = []
@@ -173,17 +405,19 @@ def _normalize_blueprint_payload(raw_obj: dict[str, Any]) -> dict[str, Any]:
                     mapped.append("threshold_crossed")
                 elif "policy" in s or "visa" in s:
                     mapped.append("policy_change")
+                elif "new" in s or "grant" in s:
+                    mapped.append("new_item")
             sub["trigger_on"] = list(dict.fromkeys(mapped)) or ["material_diff"]
     return raw_obj
 
 
-def _extract_json_block(text: str) -> dict[str, Any]:
+def _extract_raw_json(text: str) -> dict[str, Any]:
     m = _JSON_BLOCK_RE.search(text)
     raw = m.group(1).strip() if m else text.strip()
     parsed = json.loads(raw)
     if not isinstance(parsed, dict):
-        raise TypeError("ProjectArchitect blueprint must be a JSON object")
-    return _normalize_blueprint_payload(parsed)
+        raise TypeError("ProjectArchitect LLM output must be a JSON object")
+    return parsed
 
 
 def _load_existing_topic_catalog(workspace_root: Path) -> list[dict[str, Any]]:
@@ -198,6 +432,7 @@ def _load_existing_topic_catalog(workspace_root: Path) -> list[dict[str, Any]]:
                 {
                     "topic_id": raw.get("topic_id"),
                     "name": raw.get("name"),
+                    "role": raw.get("role", "listing_feed"),
                     "scope": raw.get("scope", {}),
                     "active_tier": raw.get("active_tier"),
                 }
@@ -217,7 +452,25 @@ _LOW_QUALITY_DOMAINS = [
     "pinterest.com",
     "aoji.cn",
     "collegedunia.com",
+    "zhihu.com",
+    "xiaohongshu.com",
 ]
+
+_PORTAL_SIGNAL_TOKENS = (
+    "dataportal",
+    "data.",
+    "api.",
+    "grants",
+    "researchportal",
+    "researchprofiles",
+    "research-repository",
+    "experts.",
+    "discover.",
+    "staffportal",
+    "hdr-",
+    "reporter.",
+    "registry",
+)
 
 
 def _clean_include_domains(preferred_domains: list[str]) -> list[str]:
@@ -229,19 +482,25 @@ def _clean_include_domains(preferred_domains: list[str]) -> list[str]:
     return cleaned
 
 
-def _score_hit_authority(hit: SearchHit, preferred_domains: list[str]) -> tuple[int, int, float]:
+def _score_hit_authority(
+    hit: SearchHit,
+    preferred_domains: list[str],
+    *,
+    prefer_portals: bool = False,
+) -> tuple[int, int, int, float]:
     parsed = urlsplit(hit.url)
     host = (parsed.hostname or "").lower()
     path = parsed.path.lower()
     pref_match = 1 if any(host.endswith(d.lower().lstrip("*.")) or d.lower().lstrip("*.") in host for d in preferred_domains) else 0
-    # Strongly prefer live HTML pages over stale FOI PDF dumps or binary documents.
+    # Strongly prefer live HTML/API portals over stale FOI PDF dumps or binary documents.
     is_stale_or_pdf = path.endswith(".pdf") or "/foi/" in path or "/files/2020/" in path or "/files/2021/" in path
     page_quality = 0 if is_stale_or_pdf else 1
-    return (pref_match, page_quality, hit.score)
+    portal_match = 1 if (prefer_portals and any(tok in host or tok in path for tok in _PORTAL_SIGNAL_TOKENS)) else 0
+    return (pref_match, page_quality, portal_match, hit.score)
 
 
 class ProjectArchitect:
-    """Decomposes fuzzy user goals into verified Topics, Subscriptions, and TOPIC_CREATE tickets."""
+    """3-stage consumer-side research architect: Diverge (4-axis) -> Live L1 Recon -> Causal Converge."""
 
     def __init__(
         self,
@@ -256,90 +515,252 @@ class ProjectArchitect:
         self._tavily = tavily
         self._mailbox = mailbox
 
-    async def design_blueprint(self, user_goal: str) -> tuple[ArchitectureBlueprint, float]:
-        catalog = _load_existing_topic_catalog(self._workspace_root)
+    async def _chat_json_resilient(
+        self,
+        *,
+        purpose: str,
+        system: str,
+        user: str,
+        temperature: float = 0.2,
+    ) -> tuple[dict[str, Any], float]:
+        """Run deep-thinking LLM JSON call with automatic non-thinking fallback if reasoning hits max_tokens."""
+        try:
+            reply = await self._llm.chat(
+                purpose=purpose,
+                system=system,
+                user=user,
+                temperature=temperature,
+                max_tokens=16384,
+                attempt_tag="think",
+            )
+        except ProviderRejectedError as exc:
+            if "finish_reason=length" not in str(exc):
+                raise
+            reply = await self._llm.chat(
+                purpose=purpose,
+                system=system,
+                user=user,
+                temperature=temperature,
+                max_tokens=8192,
+                thinking=False,
+                attempt_tag="nothink-fallback",
+            )
+        return _extract_raw_json(reply.content), reply.cost_usd
+
+    async def diverge_hypotheses(self, user_goal: str) -> tuple[DivergencePlan, float]:
+        """Stage 1: 4-Axis Divergent Ideation producing testable upstream/taxonomy/proxy/disqualifier hypotheses."""
         user_msg = (
             f"User Goal & Background:\n{user_goal.strip()}\n\n"
-            f"Existing Workspace Topics (reuse if matching region & domain):\n"
-            f"{json.dumps(catalog, ensure_ascii=False, indent=2)}\n\n"
-            f"Produce the complete ArchitectureBlueprint JSON now."
+            f"Generate the 4-axis DivergencePlan JSON now."
         )
-        reply = await self._llm.chat(
-            purpose="project_architect_decompose",
-            system=ARCHITECT_SYSTEM_PROMPT,
+        raw, cost = await self._chat_json_resilient(
+            purpose="project_architect_diverge",
+            system=DIVERGE_SYSTEM_PROMPT,
             user=user_msg,
-            temperature=0.2,
-            max_tokens=16384,
+            temperature=0.3,
         )
-        raw_obj = _extract_json_block(reply.content)
-        blueprint = ArchitectureBlueprint.model_validate(raw_obj)
-        return blueprint, reply.cost_usd
+        return DivergencePlan.model_validate(raw), cost
 
-    async def discover_sources(self, topic: ProposedTopic) -> DiscoveredSource:
-        """Execute L1 Tavily queries scoped to authoritative domains while excluding social/agency junk."""
+    async def run_live_recon(self, plan: DivergencePlan, *, max_queries: int = 10) -> ReconDossier:
+        """Stage 2: Execute targeted L1 searches across all 4 axes + entity portals to gather grounded evidence."""
         if self._tavily is None:
-            return DiscoveredSource(topic.topic_id, None, None, [])
+            return ReconDossier(items=[])
 
-        include_domains = _clean_include_domains(topic.preferred_domains)
-        seen_urls: set[str] = set()
-        hits: list[SearchHit] = []
+        scheduled: list[tuple[ReconAxis, str, list[str]]] = []
+        seen_q: set[str] = set()
 
-        # First pass: strictly scoped to preferred authoritative domains when provided.
-        for query in topic.search_queries[:2]:
-            found = await self._tavily.search(
+        def add_query(axis: ReconAxis, q: str, domains: list[str] | None = None) -> None:
+            cleaned = q.strip()
+            if not cleaned or cleaned.lower() in seen_q:
+                return
+            seen_q.add(cleaned.lower())
+            scheduled.append((axis, cleaned, _clean_include_domains(domains or [])))
+
+        # Balanced budget across all 4 axes so no axis starves.
+        for reg in plan.upstream_registries[:3]:
+            for q in reg.recon_queries[:1]:
+                add_query("upstream_registry", q, reg.preferred_domains)
+        for tax in plan.institutional_taxonomies[:2]:
+            for q in tax.recon_queries[:1]:
+                add_query("taxonomy", q)
+        for prx in plan.asymmetric_proxies[:2]:
+            for q in prx.recon_queries[:1]:
+                add_query("asymmetric_proxy", q)
+        for dq in plan.adversarial_disqualifiers[:2]:
+            for q in dq.recon_queries[:1]:
+                add_query("disqualifier", q)
+        for eq in plan.target_entity_recon_queries[:2]:
+            add_query("entity_portal", eq)
+
+        # Fill any leftover slots from secondary queries in upstream/proxy axes.
+        for reg in plan.upstream_registries[:2]:
+            for q in reg.recon_queries[1:2]:
+                add_query("upstream_registry", q, reg.preferred_domains)
+        for prx in plan.asymmetric_proxies[:2]:
+            for q in prx.recon_queries[1:2]:
+                add_query("asymmetric_proxy", q)
+
+        items: list[ReconEvidenceItem] = []
+        for axis, query, include_domains in scheduled[:max_queries]:
+            hits = await self._tavily.search(
                 query,
-                max_results=5,
+                max_results=4,
                 include_domains=include_domains or None,
                 exclude_domains=_LOW_QUALITY_DOMAINS,
             )
-            for h in found:
-                if h.url and h.url not in seen_urls:
-                    seen_urls.add(h.url)
-                    hits.append(h)
+            if not hits and include_domains:
+                hits = await self._tavily.search(
+                    query,
+                    max_results=4,
+                    exclude_domains=_LOW_QUALITY_DOMAINS,
+                )
+            items.append(ReconEvidenceItem(axis=axis, query=query, hits=hits))
+        return ReconDossier(items=items)
 
-        # Fallback pass if strict domain filter returned nothing.
-        if not hits and include_domains:
-            found = await self._tavily.search(
-                topic.search_queries[0],
-                max_results=5,
-                exclude_domains=_LOW_QUALITY_DOMAINS,
-            )
-            for h in found:
-                if h.url and h.url not in seen_urls:
-                    seen_urls.add(h.url)
-                    hits.append(h)
+    async def converge_blueprint(
+        self,
+        user_goal: str,
+        *,
+        plan: DivergencePlan | None = None,
+        recon: ReconDossier | None = None,
+    ) -> tuple[ArchitectureBlueprint, float]:
+        """Stage 3: Synthesize user goal + 4-axis hypotheses + live recon evidence into ArchitectureBlueprint."""
+        catalog = _load_existing_topic_catalog(self._workspace_root)
+        plan_json = plan.model_dump_json(indent=2) if plan is not None else "{}"
+        recon_block = recon.to_prompt_block() if recon is not None else "(No recon dossier provided.)"
+
+        user_msg = (
+            f"User Goal & Background:\n{user_goal.strip()}\n\n"
+            f"Stage 1 4-Axis Divergence Plan:\n{plan_json}\n\n"
+            f"<recon_evidence>\n{recon_block}\n</recon_evidence>\n\n"
+            f"Existing Workspace Topics (reuse if matching region & domain):\n"
+            f"{json.dumps(catalog, ensure_ascii=False, indent=2)}\n\n"
+            f"Produce the complete, evidence-grounded ArchitectureBlueprint JSON now."
+        )
+        raw, cost = await self._chat_json_resilient(
+            purpose="project_architect_converge",
+            system=CONVERGE_SYSTEM_PROMPT,
+            user=user_msg,
+            temperature=0.2,
+        )
+        normalized = _normalize_blueprint_payload(raw)
+        blueprint = ArchitectureBlueprint.model_validate(normalized)
+        return blueprint, cost
+
+    async def design_blueprint(self, user_goal: str) -> tuple[ArchitectureBlueprint, float]:
+        """Backward-compatible helper returning converged ArchitectureBlueprint without workspace writes."""
+        plan, c1 = await self.diverge_hypotheses(user_goal)
+        recon = await self.run_live_recon(plan)
+        blueprint, c2 = await self.converge_blueprint(user_goal, plan=plan, recon=recon)
+        return blueprint, round(c1 + c2, 6)
+
+    async def discover_sources(
+        self,
+        topic: ProposedTopic,
+        *,
+        recon: ReconDossier | None = None,
+    ) -> DiscoveredSource:
+        """Combine verbatim recon-verified URLs with supplemental L1 Tavily discovery."""
+        recon_urls = recon.all_urls() if recon is not None else set()
+        recon_map = recon.hit_by_url() if recon is not None else {}
+
+        seen_urls: set[str] = set()
+        hits: list[SearchHit] = []
+
+        # 1. Accept ONLY verified_seed_urls that literally appeared in live <recon_evidence> (zero hallucination).
+        for url in topic.verified_seed_urls:
+            if url in recon_urls and url not in seen_urls:
+                seen_urls.add(url)
+                hits.append(recon_map[url])
+
+        # 2. Supplement with live Tavily search if we have fewer than 4 grounded candidates.
+        if self._tavily is not None and len(hits) < 4:
+            include_domains = _clean_include_domains(topic.preferred_domains)
+            for query in topic.search_queries[:2]:
+                found = await self._tavily.search(
+                    query,
+                    max_results=5,
+                    include_domains=include_domains or None,
+                    exclude_domains=_LOW_QUALITY_DOMAINS,
+                )
+                for h in found:
+                    if h.url and h.url not in seen_urls:
+                        seen_urls.add(h.url)
+                        hits.append(h)
+
+            if not hits and include_domains:
+                found = await self._tavily.search(
+                    topic.search_queries[0],
+                    max_results=5,
+                    exclude_domains=_LOW_QUALITY_DOMAINS,
+                )
+                for h in found:
+                    if h.url and h.url not in seen_urls:
+                        seen_urls.add(h.url)
+                        hits.append(h)
 
         if not hits:
             return DiscoveredSource(topic.topic_id, None, None, [])
 
-        hits.sort(key=lambda h: _score_hit_authority(h, topic.preferred_domains), reverse=True)
+        prefer_portals = topic.role in ("upstream_registry", "entity_enrichment")
+        # Preserve verbatim Stage-3 verified_seed_urls priority when they match authority, else rank by authority.
+        verified_set = {u for u in topic.verified_seed_urls if u in recon_urls}
+        hits.sort(
+            key=lambda h: (
+                1 if h.url in verified_set else 0,
+                *_score_hit_authority(h, topic.preferred_domains, prefer_portals=prefer_portals),
+            ),
+            reverse=True,
+        )
         best = hits[0]
         domain = (urlsplit(best.url).hostname or "").lower() or None
         return DiscoveredSource(
             topic_id=topic.topic_id,
             seed_url=best.url,
             source_domain=domain,
-            candidate_hits=hits[:5],
+            candidate_hits=hits[:6],
         )
 
-    async def onboard(self, user_goal: str, *, write_workspace: bool = True) -> OnboardingResult:
-        """End-to-end onboarding: decompose goal -> discover live URLs -> materialize YAML -> enqueue tickets."""
-        blueprint, llm_cost = await self.design_blueprint(user_goal)
+    async def onboard(
+        self,
+        user_goal: str,
+        *,
+        write_workspace: bool = True,
+        enable_recon: bool = True,
+    ) -> OnboardingResult:
+        """End-to-end onboarding: Diverge -> Live L1 Recon -> Converge -> materialize YAML -> enqueue tickets."""
+        total_cost = 0.0
+        plan: DivergencePlan | None = None
+        recon: ReconDossier | None = None
+
+        if enable_recon:
+            plan, c1 = await self.diverge_hypotheses(user_goal)
+            total_cost += c1
+            recon = await self.run_live_recon(plan)
+            blueprint, c2 = await self.converge_blueprint(user_goal, plan=plan, recon=recon)
+            total_cost += c2
+        else:
+            blueprint, c2 = await self.converge_blueprint(user_goal)
+            total_cost += c2
+
         existing_ids = {p.parent.name for p in (self._workspace_root / "topics").glob("*/topic.yaml")}
 
         discovered: dict[str, DiscoveredSource] = {}
         created_topics: list[str] = []
         reused_topics = [tid for tid in blueprint.reuse_topics if tid in existing_ids]
         enqueued_tickets: list[str] = []
+        proposed_ids = {p.topic_id for p in blueprint.new_topics} | existing_ids
 
         for prop in blueprint.new_topics:
             if prop.topic_id in existing_ids:
                 if prop.topic_id not in reused_topics:
                     reused_topics.append(prop.topic_id)
                 continue
-            src = await self.discover_sources(prop)
+            src = await self.discover_sources(prop, recon=recon)
             discovered[prop.topic_id] = src
             created_topics.append(prop.topic_id)
+
+            upstream_id = prop.upstream_topic_id if prop.upstream_topic_id in proposed_ids else None
 
             if write_workspace:
                 html_candidates = [h.url for h in src.candidate_hits if not h.url.lower().endswith(".pdf")]
@@ -348,24 +769,32 @@ class ProjectArchitect:
                     cap = len(html_candidates) - 1 if len(html_candidates) >= 3 else len(html_candidates)
                     effective_min_samples = min(prop.min_sample_count, max(1, cap))
 
+                scope: dict[str, Any] = {
+                    "region": prop.region,
+                    "languages": prop.languages,
+                    "source_domain": src.source_domain,
+                    "seed_url": src.seed_url,
+                    "search_queries": prop.search_queries,
+                    "candidate_urls": [h.url for h in src.candidate_hits],
+                }
+                if prop.taxonomy_codes:
+                    scope["taxonomy_codes"] = prop.taxonomy_codes
+
                 topic_cfg = TopicConfig(
                     topic_id=prop.topic_id,
                     name=prop.name,
                     version="v0.1",
                     status="draft",
+                    role=prop.role,
                     active_tier=prop.recommended_tier,
                     schedule_cron=prop.schedule_cron,
-                    scope={
-                        "region": prop.region,
-                        "languages": prop.languages,
-                        "source_domain": src.source_domain,
-                        "seed_url": src.seed_url,
-                        "search_queries": prop.search_queries,
-                        "candidate_urls": [h.url for h in src.candidate_hits],
-                    },
+                    upstream_topic_id=upstream_id,
+                    join_keys=prop.join_keys,
+                    scope=scope,
                     entrypoint=None,
                     min_sample_count=effective_min_samples,
                     required_schema=prop.required_schema,
+                    disqualifiers=prop.disqualifiers,
                     regression_guards=prop.regression_guards,
                 )
                 t_dir = self._workspace_root / "topics" / prop.topic_id
@@ -383,11 +812,13 @@ class ProjectArchitect:
                     type=TicketType.TOPIC_CREATE,
                     topic_id=prop.topic_id,
                     idempotency_key=f"create:{idem}",
-                    priority=TicketPriority.NORMAL,
+                    priority=TicketPriority.URGENT if prop.role == "upstream_registry" else TicketPriority.NORMAL,
                     requester=TicketRequester(kind="project_architect", ref_id=blueprint.project.project_id),
                     created_at=now,
                     payload={
                         "goal": blueprint.project.goal,
+                        "role": prop.role,
+                        "upstream_topic_id": upstream_id,
                         "seed_url": src.seed_url,
                         "candidate_urls": [h.url for h in src.candidate_hits],
                     },
@@ -413,6 +844,8 @@ class ProjectArchitect:
                 f"# {blueprint.project.name} — 调研架构拆解\n\n{blueprint.strategic_notes.strip()}\n",
                 encoding="utf-8",
             )
+            if plan is not None and recon is not None:
+                (p_dir / "RECON.md").write_text(recon.to_markdown(plan), encoding="utf-8")
 
         return OnboardingResult(
             project_id=blueprint.project.project_id,
@@ -421,5 +854,7 @@ class ProjectArchitect:
             reused_topics=reused_topics,
             discovered_sources=discovered,
             enqueued_tickets=enqueued_tickets,
-            llm_cost_usd=llm_cost,
+            llm_cost_usd=round(total_cost, 6),
+            divergence_plan=plan,
+            recon_dossier=recon,
         )

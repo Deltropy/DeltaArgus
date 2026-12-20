@@ -220,15 +220,20 @@ async def _cmd_onboard_project(repo_root: Path, goal: str) -> int:
             mailbox=mailbox,
         )
         res = await architect.onboard(goal, write_workspace=True)
+        role_map = {t.topic_id: (t.role, t.upstream_topic_id) for t in res.blueprint.new_topics}
         out = {
             "project_id": res.project_id,
             "name": res.blueprint.project.name,
+            "recon_queries_run": len(res.recon_dossier.items) if res.recon_dossier else 0,
+            "recon_hits_count": res.recon_dossier.total_hits() if res.recon_dossier else 0,
             "reused_topics": res.reused_topics,
             "created_topics": res.created_topics,
             "enqueued_tickets": res.enqueued_tickets,
             "llm_cost_usd": res.llm_cost_usd,
             "discovered_sources": {
                 tid: {
+                    "role": role_map.get(tid, ("listing_feed", None))[0],
+                    "upstream_topic_id": role_map.get(tid, ("listing_feed", None))[1],
                     "seed_url": src.seed_url,
                     "source_domain": src.source_domain,
                     "candidates": [h.url for h in src.candidate_hits],

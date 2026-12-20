@@ -196,6 +196,9 @@ class FieldContract(BaseModel):
     pattern: str | None = None
 
 
+TopicRole = Literal["upstream_registry", "entity_enrichment", "policy_monitor", "listing_feed"]
+
+
 class TopicConfig(BaseModel):
     """Declarative producer definition stored at workspace/topics/<topic_id>/topic.yaml."""
 
@@ -203,13 +206,17 @@ class TopicConfig(BaseModel):
     name: str = Field(min_length=1)
     version: str = Field(default="v0.1")
     status: Literal["draft", "active", "paused", "healing"] = "draft"
+    role: TopicRole = "listing_feed"
     active_tier: AcquisitionTier = AcquisitionTier.L0A
     downgrade_feasible: bool | None = None
     schedule_cron: str = Field(min_length=1)
+    upstream_topic_id: str | None = None
+    join_keys: list[str] = Field(default_factory=list)
     scope: dict[str, Any] = Field(default_factory=dict)
     entrypoint: str | None = None
     min_sample_count: int = Field(default=5, ge=1)
     required_schema: list[FieldContract] = Field(min_length=1)
+    disqualifiers: list[str] = Field(default_factory=list)
     regression_guards: list[str] = Field(default_factory=list)
 
 
