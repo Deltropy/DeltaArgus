@@ -56,6 +56,7 @@ class TavilySearchClient:
         max_results: int = 5,
         search_depth: str = "basic",
         include_domains: list[str] | None = None,
+        exclude_domains: list[str] | None = None,
     ) -> list[SearchHit]:
         req_body: dict[str, Any] = {
             "api_key": self._api_key,
@@ -65,6 +66,8 @@ class TavilySearchClient:
         }
         if include_domains:
             req_body["include_domains"] = include_domains
+        if exclude_domains:
+            req_body["exclude_domains"] = exclude_domains
 
         async def _raw_call() -> CallOutcome:
             async with httpx.AsyncClient(timeout=self._timeout_sec, transport=self._transport) as client:
@@ -88,7 +91,13 @@ class TavilySearchClient:
                 ReceiptRequest(
                     service="tavily",
                     purpose="l1_search",
-                    identity={"q": query, "n": max_results, "depth": search_depth, "domains": include_domains or []},
+                    identity={
+                        "q": query,
+                        "n": max_results,
+                        "depth": search_depth,
+                        "domains": include_domains or [],
+                        "exclude": exclude_domains or [],
+                    },
                 ),
                 _raw_call,
             )

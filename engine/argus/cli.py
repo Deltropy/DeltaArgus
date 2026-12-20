@@ -98,8 +98,9 @@ async def _cmd_check_providers(repo_root: Path) -> int:
                     purpose="provider_smoke",
                     system="Reply with exactly OK.",
                     user="ping",
-                    max_tokens=128,
-                    attempt_tag="v2",
+                    max_tokens=32,
+                    thinking=False,
+                    attempt_tag="v3",
                 )
                 results["llm"] = {"ok": True, "model": r.model, "reply": r.content.strip(), "reused": r.reused}
             except Exception as exc:  # noqa: BLE001

@@ -1,0 +1,24 @@
+project_id: au_cs_phd_pr_migration
+name: 澳洲 CS 全奖博士 → 技术移民低成本路径
+goal: 以大陆双非本科 + CS 顶会一作背景，在 1-2 年内锁定澳大利亚全奖（学费豁免 + 生活津贴）计算机方向 PhD 录取，并通过「澳洲 STEM 博士学历
+  + 485 毕业生工签 + 189/190/491 技术移民」路径完成永居；全程以最小自付成本（现金支出趋近于 0）为约束条件。
+constraints:
+  region: AU
+  target_degree: PhD
+  field: Computer Science / AI / Data Science
+  background: mainland China, non-985/non-211 (双非) bachelor
+  leverage_asset: first-author paper in a top-tier CS venue
+  must_be_fully_funded: true
+  cost_ceiling: tuition fee offset (waiver) + living stipend ≥ local living cost;
+    zero out-of-pocket tuition
+  migration_outcome_required: PR pathway (189 / 190 / 491) must remain viable post-PhD
+  language_of_applications: en
+  csc_chinese_gov_funding_acceptable: conditional — verify post-funding service obligation
+    vs PR goal
+owner_tags:
+- australia
+- phd
+- computer_science
+- skilled_migration
+- fully_funded
+- low_cost

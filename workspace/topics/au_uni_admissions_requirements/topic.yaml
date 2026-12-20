@@ -1,0 +1,81 @@
+topic_id: au_uni_admissions_requirements
+name: 澳洲高校 PhD 入学资格与学费豁免政策（双非学历换算 + 英语门槛）
+version: v0.1
+status: draft
+active_tier: L2
+downgrade_feasible: null
+schedule_cron: 0 22 * * 2
+scope:
+  region: AU
+  languages:
+  - en
+  source_domain: www.ecu.edu.au
+  seed_url: https://www.ecu.edu.au/degrees/courses/doctor-of-philosophy?id=628
+  search_queries:
+  - international PhD admission requirements Australian university English language
+    proficiency score
+  - China bachelor degree equivalency GPA WAM assessment Australian university HDR
+    admission
+  - HDR research degree admission criteria thesis masters bachelor honours equivalence
+    Australia
+  - tuition fee offset scholarship eligibility policy international research student
+    Australia
+  candidate_urls:
+  - https://www.ecu.edu.au/degrees/courses/doctor-of-philosophy?id=628
+  - https://programs-courses.uq.edu.au/program.html?acad_prog=7513
+  - https://study.uq.edu.au/stories/phd-entry-requirements-australia
+  - https://policies.westernsydney.edu.au/document/view.current.php?id=17&version=2
+  - https://www.jcu.edu.au/policy/academic-governance/research-education/hdr-application,-admission-and-enrolment-procedure
+entrypoint: null
+min_sample_count: 4
+required_schema:
+- name: title
+  type: string
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: url
+  type: url
+  required: true
+  min_fill_rate: 1.0
+  pattern: null
+- name: institution
+  type: string
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: requirement_category
+  type: string
+  required: true
+  min_fill_rate: 0.9
+  pattern: ^(academic_entry|english_language|degree_equivalency|fee_offset|publication_credit)$
+- name: min_gpa_or_wam
+  type: string
+  required: false
+  min_fill_rate: 0.65
+  pattern: null
+- name: english_min_score
+  type: string
+  required: false
+  min_fill_rate: 0.7
+  pattern: null
+- name: chinese_degree_mapping_note
+  type: string
+  required: false
+  min_fill_rate: 0.55
+  pattern: null
+- name: effective_year
+  type: string
+  required: false
+  min_fill_rate: 0.6
+  pattern: null
+- name: summary
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+regression_guards:
+- 英语门槛必须保留考试类型与四个单项要求，禁止只留总分
+- 学历换算条目必须区分 985/211 与双非 (non-project) 的不同映射，不得泛化为统一 GPA
+- 政策页面版本变更必须触发 material_diff，不允许覆盖旧版本快照
+- url 必须是招生办/HDR 官方页面，禁止第三方留学网站解读页

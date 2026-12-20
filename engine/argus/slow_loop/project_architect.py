@@ -83,6 +83,7 @@ Strict Design Principles:
     }
   ]
 }
+Note: `trigger_on` MUST ONLY use values from ["material_diff", "new_item", "threshold_crossed", "policy_change"].
 """
 
 
@@ -93,7 +94,7 @@ class ProposedTopic(BaseModel):
     region: str = Field(default="global")
     languages: list[str] = Field(default_factory=lambda: ["en"])
     recommended_tier: AcquisitionTier = AcquisitionTier.L2
-    search_queries: list[str] = Field(min_length=1, max_length=3)
+    search_queries: list[str] = Field(min_length=1, max_length=6)
     preferred_domains: list[str] = Field(default_factory=list)
     min_sample_count: int = Field(default=1, ge=1)
     required_schema: list[FieldContract] = Field(min_length=1)
@@ -127,13 +128,62 @@ class OnboardingResult:
     llm_cost_usd: float
 
 
+_VALID_TRIGGERS = {"material_diff", "new_item", "threshold_crossed", "policy_change"}
+_VALID_FIELD_TYPES = {"string", "number", "integer", "boolean", "date", "url", "array", "object"}
+_ENUM_TYPE_RE = re.compile(r"^enum\[([^\]]+)\]$", re.IGNORECASE)
+
+
+def _normalize_blueprint_payload(raw_obj: dict[str, Any]) -> dict[str, Any]:
+    """Sanitize minor LLM phrasing drift (extra queries, enum[...] shorthand, trigger aliases)."""
+    for topic in raw_obj.get("new_topics") or []:
+        if not isinstance(topic, dict):
+            continue
+        if isinstance(topic.get("search_queries"), list):
+            topic["search_queries"] = [str(q).strip() for q in topic["search_queries"] if str(q).strip()][:6]
+        for field in topic.get("required_schema") or []:
+            if not isinstance(field, dict):
+                continue
+            ftype = str(field.get("type") or "string").strip()
+            if ftype in _VALID_FIELD_TYPES:
+                continue
+            m = _ENUM_TYPE_RE.match(ftype)
+            if m:
+                opts = [re.escape(o.strip()) for o in m.group(1).split(",") if o.strip()]
+                field["type"] = "string"
+                if opts and not field.get("pattern"):
+                    field["pattern"] = f"^({'|'.join(opts)})$"
+            elif ftype.lower() in ("float", "decimal"):
+                field["type"] = "number"
+            elif ftype.lower() in ("int",):
+                field["type"] = "integer"
+            elif ftype.lower() in ("bool",):
+                field["type"] = "boolean"
+            elif ftype.lower() in ("list", "list[string]", "string[]"):
+                field["type"] = "array"
+            else:
+                field["type"] = "string"
+    for sub in raw_obj.get("subscriptions") or []:
+        if isinstance(sub, dict) and isinstance(sub.get("trigger_on"), list):
+            mapped: list[str] = []
+            for t in sub["trigger_on"]:
+                s = str(t).strip().lower()
+                if s in _VALID_TRIGGERS:
+                    mapped.append(s)
+                elif "deadline" in s or "threshold" in s:
+                    mapped.append("threshold_crossed")
+                elif "policy" in s or "visa" in s:
+                    mapped.append("policy_change")
+            sub["trigger_on"] = list(dict.fromkeys(mapped)) or ["material_diff"]
+    return raw_obj
+
+
 def _extract_json_block(text: str) -> dict[str, Any]:
     m = _JSON_BLOCK_RE.search(text)
     raw = m.group(1).strip() if m else text.strip()
     parsed = json.loads(raw)
     if not isinstance(parsed, dict):
         raise TypeError("ProjectArchitect blueprint must be a JSON object")
-    return parsed
+    return _normalize_blueprint_payload(parsed)
 
 
 def _load_existing_topic_catalog(workspace_root: Path) -> list[dict[str, Any]]:
@@ -155,10 +205,39 @@ def _load_existing_topic_catalog(workspace_root: Path) -> list[dict[str, Any]]:
     return catalog
 
 
-def _score_hit_authority(hit: SearchHit, preferred_domains: list[str]) -> tuple[int, float]:
-    host = (urlsplit(hit.url).hostname or "").lower()
-    pref_match = 1 if any(host.endswith(d.lower().lstrip("*")) or d.lower() in host for d in preferred_domains) else 0
-    return (pref_match, hit.score)
+_LOW_QUALITY_DOMAINS = [
+    "facebook.com",
+    "instagram.com",
+    "tiktok.com",
+    "x.com",
+    "twitter.com",
+    "reddit.com",
+    "quora.com",
+    "youtube.com",
+    "pinterest.com",
+    "aoji.cn",
+    "collegedunia.com",
+]
+
+
+def _clean_include_domains(preferred_domains: list[str]) -> list[str]:
+    cleaned: list[str] = []
+    for d in preferred_domains:
+        item = d.strip().lower().lstrip("*.")
+        if item and "." in item and item not in cleaned:
+            cleaned.append(item)
+    return cleaned
+
+
+def _score_hit_authority(hit: SearchHit, preferred_domains: list[str]) -> tuple[int, int, float]:
+    parsed = urlsplit(hit.url)
+    host = (parsed.hostname or "").lower()
+    path = parsed.path.lower()
+    pref_match = 1 if any(host.endswith(d.lower().lstrip("*.")) or d.lower().lstrip("*.") in host for d in preferred_domains) else 0
+    # Strongly prefer live HTML pages over stale FOI PDF dumps or binary documents.
+    is_stale_or_pdf = path.endswith(".pdf") or "/foi/" in path or "/files/2020/" in path or "/files/2021/" in path
+    page_quality = 0 if is_stale_or_pdf else 1
+    return (pref_match, page_quality, hit.score)
 
 
 class ProjectArchitect:
@@ -190,21 +269,41 @@ class ProjectArchitect:
             system=ARCHITECT_SYSTEM_PROMPT,
             user=user_msg,
             temperature=0.2,
-            max_tokens=8192,
+            max_tokens=16384,
         )
         raw_obj = _extract_json_block(reply.content)
         blueprint = ArchitectureBlueprint.model_validate(raw_obj)
         return blueprint, reply.cost_usd
 
     async def discover_sources(self, topic: ProposedTopic) -> DiscoveredSource:
-        """Execute L1 Tavily queries and rank authoritative official URLs for a proposed Topic."""
+        """Execute L1 Tavily queries scoped to authoritative domains while excluding social/agency junk."""
         if self._tavily is None:
             return DiscoveredSource(topic.topic_id, None, None, [])
 
+        include_domains = _clean_include_domains(topic.preferred_domains)
         seen_urls: set[str] = set()
         hits: list[SearchHit] = []
+
+        # First pass: strictly scoped to preferred authoritative domains when provided.
         for query in topic.search_queries[:2]:
-            found = await self._tavily.search(query, max_results=4)
+            found = await self._tavily.search(
+                query,
+                max_results=5,
+                include_domains=include_domains or None,
+                exclude_domains=_LOW_QUALITY_DOMAINS,
+            )
+            for h in found:
+                if h.url and h.url not in seen_urls:
+                    seen_urls.add(h.url)
+                    hits.append(h)
+
+        # Fallback pass if strict domain filter returned nothing.
+        if not hits and include_domains:
+            found = await self._tavily.search(
+                topic.search_queries[0],
+                max_results=5,
+                exclude_domains=_LOW_QUALITY_DOMAINS,
+            )
             for h in found:
                 if h.url and h.url not in seen_urls:
                     seen_urls.add(h.url)

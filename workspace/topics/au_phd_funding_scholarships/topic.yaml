@@ -1,0 +1,91 @@
+topic_id: au_phd_funding_scholarships
+name: 澳洲 PhD 奖学金与全奖资助库（RTP / 校级 / 导师项目资助）
+version: v0.1
+status: draft
+active_tier: L2
+downgrade_feasible: null
+schedule_cron: 0 21 * * 1
+scope:
+  region: AU
+  languages:
+  - en
+  source_domain: www.flinders.edu.au
+  seed_url: http://www.flinders.edu.au/scholarships/australian-government-research-training-program-scholarship-international
+  search_queries:
+  - Research Training Program scholarship international PhD Australia application
+    deadline
+  - fully funded PhD scholarship computer science Australia international student
+    2026
+  - PhD stipend and tuition fee offset scholarship Australian university engineering
+    IT
+  - ARC funded PhD scholarship artificial intelligence Australia international applicants
+  candidate_urls:
+  - http://www.flinders.edu.au/scholarships/australian-government-research-training-program-scholarship-international
+  - https://uts.edu.au/scholarship/international-research-training-program-scholarship-irtp
+  - https://research.csu.edu.au/graduate-research/scholarships/australian-government-research-training-program-agrtp-scholarships
+  - https://researchdegrees.uwa.edu.au/scholarships/1x871w/fully-funded-phd-scholarships-in-computer-vision-and-deep-learning-domestic-international-students
+  - https://study.anu.edu.au/scholarships/find-scholarship/australian-government-research-training-program-agrtp-stipend
+entrypoint: null
+min_sample_count: 6
+required_schema:
+- name: title
+  type: string
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: url
+  type: url
+  required: true
+  min_fill_rate: 1.0
+  pattern: null
+- name: institution
+  type: string
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: funding_type
+  type: string
+  required: true
+  min_fill_rate: 0.9
+  pattern: ^(tuition_offset|stipend|combined_full_funding|top_up)$
+- name: stipend_amount_aud_per_year
+  type: number
+  required: false
+  min_fill_rate: 0.7
+  pattern: null
+- name: tuition_covered
+  type: boolean
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+- name: international_eligible
+  type: boolean
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+- name: application_deadline
+  type: date
+  required: false
+  min_fill_rate: 0.75
+  pattern: null
+- name: rolling_intake
+  type: boolean
+  required: false
+  min_fill_rate: 0.6
+  pattern: null
+- name: contact_or_supervisor
+  type: string
+  required: false
+  min_fill_rate: 0.5
+  pattern: null
+- name: summary
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+regression_guards:
+- 必须剔除仅限澳籍/PR (domestic-only) 的奖学金条目，international_eligible=false 的条目不得计入主列表
+- url 必须落在 .edu.au 或 .gov.au 权威域，禁止中介/聚合转载页
+- tuition_offset 与 stipend 必须分字段记录，禁止合并成单一金额导致「以为全奖实为半奖」
+- 滚动招生 (rolling) 条目不得因缺少 deadline 被丢弃，需以 rolling_intake=true 保留
+- 同一机构同一轮次的重复公告需按 url 去重，避免权重虚高

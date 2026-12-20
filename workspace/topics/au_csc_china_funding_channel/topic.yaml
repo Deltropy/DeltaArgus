@@ -1,0 +1,78 @@
+topic_id: au_csc_china_funding_channel
+name: 国家留学基金委（CSC）澳洲博士公派通道与年度选拔窗口
+version: v0.1
+status: draft
+active_tier: L2
+downgrade_feasible: null
+schedule_cron: 0 22 1 * *
+scope:
+  region: AU
+  languages:
+  - zh
+  - en
+  source_domain: pharm.xmu.edu.cn
+  seed_url: https://pharm.xmu.edu.cn/info/1023/2403.htm
+  search_queries:
+  - 国家留学基金委 国家建设高水平大学公派研究生项目 澳大利亚 博士 申请条件
+  - CSC 国家公派 澳大利亚 博士 生活费资助 学费 协议 派出流程
+  - 澳大利亚 高校 CSC 合作奖学金 项目 联合培养 博士 名额
+  - 国家公派留学 回国服务期 违约 赔偿 规定 博士
+  candidate_urls:
+  - https://pharm.xmu.edu.cn/info/1023/2403.htm
+  - https://ico.nuist.edu.cn/2023/0701/c9067a225954/page.htm
+  - https://ic.dmu.edu.cn/info/1007/1653.htm
+  - https://www.cauc.edu.cn/gjc/info/1133/1812.htm
+  - https://adelaide.china-consulate.gov.cn/gdxw/201909/t20190902_60205.htm
+entrypoint: null
+min_sample_count: 3
+required_schema:
+- name: title
+  type: string
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: url
+  type: url
+  required: true
+  min_fill_rate: 1.0
+  pattern: null
+- name: program_name
+  type: string
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: funding_coverage
+  type: string
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+- name: covers_tuition
+  type: boolean
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+- name: application_window
+  type: string
+  required: false
+  min_fill_rate: 0.75
+  pattern: null
+- name: service_obligation_terms
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: eligibility_summary
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: summary
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+regression_guards:
+- service_obligation_terms 字段不可留空——这是判断该渠道是否与 PR 目标冲突的关键依据
+- covers_tuition 必须如实标注（CSC 通常不覆盖澳洲学费），禁止暗示为全奖
+- 年度选拔窗口/时间节点变动必须触发 material_diff，窗口错过的成本极高
+- 中文政策原文与高校转发版本若冲突，以基金委官网版本为准

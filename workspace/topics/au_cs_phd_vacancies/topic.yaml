@@ -1,0 +1,84 @@
+topic_id: au_cs_phd_vacancies
+name: 澳洲 CS/AI 方向 PhD 在招名额与 EOII 招募（导师制项目岗）
+version: v0.1
+status: draft
+active_tier: L2
+downgrade_feasible: null
+schedule_cron: 0 21 * * 1,4
+scope:
+  region: AU
+  languages:
+  - en
+  source_domain: www.flinders.edu.au
+  seed_url: https://www.flinders.edu.au/scholarships/phd-scholarships-machine-learning-and-image-segmentation
+  search_queries:
+  - PhD position computer science Australia fully funded expression of interest supervisor
+  - PhD vacancy machine learning deep learning Australia university research group
+    recruiting
+  - Australian university PhD opportunity ARC project engineering IT funded position
+  - PhD studentship Australia cybersecurity data science international applicants
+    supervisor contact
+  candidate_urls:
+  - https://www.flinders.edu.au/scholarships/phd-scholarships-machine-learning-and-image-segmentation
+  - https://www.sydney.edu.au/research/opportunities/3428.html
+  - https://comp.anu.edu.au/study/projects/phd-position-in-vector-databas-next-generation-ai-infrastructure
+  - https://profiles.uts.edu.au/Jian.Zhang/grants
+  - https://www.sydney.edu.au/research/opportunities/3529
+entrypoint: null
+min_sample_count: 5
+required_schema:
+- name: title
+  type: string
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: url
+  type: url
+  required: true
+  min_fill_rate: 1.0
+  pattern: null
+- name: institution
+  type: string
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: supervisor_name
+  type: string
+  required: false
+  min_fill_rate: 0.7
+  pattern: null
+- name: research_area
+  type: string
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+- name: position_type
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: ^(funded_phd|eoi_call|scholarship_round|project_linked)$
+- name: funding_status
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: ^(fully_funded|fees_only|stipend_only|unspecified)$
+- name: closing_date
+  type: date
+  required: false
+  min_fill_rate: 0.7
+  pattern: null
+- name: enquiry_contact
+  type: string
+  required: false
+  min_fill_rate: 0.6
+  pattern: null
+- name: summary
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+regression_guards:
+- 只保留可由国际学生申请的名额，排除要求 PR/citizenship 的岗位
+- 已过期 (closing_date 早于当前日期) 的条目必须标记但不静默删除，防止误判招募节奏
+- research_area 必须保留原始英文术语，禁止翻译归并导致 CS/AI 细分方向丢失
+- 同一 supervisor 的重复帖子按 (institution + supervisor_name) 聚合去重

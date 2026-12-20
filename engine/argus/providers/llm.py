@@ -86,11 +86,12 @@ class OpenAICompatLLM:
         user: str,
         temperature: float = 0.1,
         max_tokens: int = 8192,
+        thinking: bool | None = None,
         subject: str | None = None,
         attempt_tag: str = "0",
     ) -> ChatCompletionResult:
         prompt_hash = hashlib.sha256(system.encode("utf-8")).hexdigest()[:12]
-        payload = {
+        payload: dict[str, object] = {
             "model": self._model,
             "messages": [
                 {"role": "system", "content": system},
@@ -99,6 +100,8 @@ class OpenAICompatLLM:
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
+        if thinking is False:
+            payload["thinking"] = {"type": "disabled"}
 
         async def _raw_call() -> CallOutcome:
             async with httpx.AsyncClient(timeout=self._timeout_sec, transport=self._transport) as client:
@@ -158,7 +161,12 @@ class OpenAICompatLLM:
                 model=self._model,
                 prompt_hash=prompt_hash,
                 subject=subject,
-                identity={"user": user, "temperature": temperature, "max_tokens": max_tokens},
+                identity={
+                    "user": user,
+                    "temperature": temperature,
+                    "max_tokens": max_tokens,
+                    "thinking": thinking,
+                },
                 attempt_tag=attempt_tag,
             ),
             _raw_call,

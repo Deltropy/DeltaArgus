@@ -1,0 +1,80 @@
+topic_id: au_skilled_migration_policy
+name: 澳洲技术移民政策动态（SOL 职业清单 / 打分表 / 485 毕业生工签 / 州担保）
+version: v0.1
+status: draft
+active_tier: L2
+downgrade_feasible: null
+schedule_cron: 0 22 * * 3
+scope:
+  region: AU
+  languages:
+  - en
+  source_domain: www.homeaffairs.gov.au
+  seed_url: https://www.homeaffairs.gov.au/news-subsite/Pages/2026-Dec/new-skilled-visa-points-test-what-you-need-to-know.aspx
+  search_queries:
+  - Department of Home Affairs skilled occupation list ICT software programmer eligibility
+  - Australia points test skilled independent visa subclass 189 specialist education
+    qualification STEM PhD
+  - Temporary Graduate visa subclass 485 post study work rights PhD eligibility age
+    limit changes
+  - state nomination subclass 190 491 occupation list ICT state sponsorship Australia
+  - skilled migration policy update legislative instrument migration amendment Australia
+  candidate_urls:
+  - https://www.homeaffairs.gov.au/news-subsite/Pages/2026-Dec/new-skilled-visa-points-test-what-you-need-to-know.aspx
+  - https://www.legislation.gov.au/F2026L01742/asmade/2026-12-15/es/original/pdf
+  - https://immi.homeaffairs.gov.au/visas/getting-a-visa/visa-listing/skilled-independent-189/points-table
+  - https://www.homeaffairs.gov.au/foi/files/2021/fa-210400098-document-released.PDF
+  - https://www.homeaffairs.gov.au/foi/files/2021/fa-210200576-document-released.PDF
+entrypoint: null
+min_sample_count: 4
+required_schema:
+- name: title
+  type: string
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: url
+  type: url
+  required: true
+  min_fill_rate: 1.0
+  pattern: null
+- name: policy_name
+  type: string
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: visa_subclass
+  type: string
+  required: false
+  min_fill_rate: 0.7
+  pattern: null
+- name: change_type
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: ^(new_policy|amendment|repeal|consultation|clarification)$
+- name: effective_date
+  type: date
+  required: false
+  min_fill_rate: 0.75
+  pattern: null
+- name: impact_on_phd_pathway
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: points_impact
+  type: string
+  required: false
+  min_fill_rate: 0.5
+  pattern: null
+- name: summary
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+regression_guards:
+- 仅接受 .gov.au（homeaffairs / immi / 各州政府）权威来源，禁止移民中介解读页作为事实来源
+- 职业清单变动必须保留 ANZSCO 代码，不得只留职业名称
+- 政策生效日期与公告日期必须区分，禁止把公告日期当作生效日期
+- 任何打分表/年龄上限/签证时长的数值变动一律触发 policy_change，不允许静默覆盖

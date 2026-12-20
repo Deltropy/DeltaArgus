@@ -1,0 +1,93 @@
+project_id: au_cs_phd_pr_migration
+edges:
+- topic_id: au_phd_funding_scholarships
+  weight: 3.0
+  filter_expr:
+    keywords:
+    - PhD
+    - scholarship
+    - computer science
+    - international
+    - fully funded
+    - stipend
+    - fee offset
+    exclude_keywords:
+    - domestic only
+    - citizens only
+    - undergraduate
+  trigger_on:
+  - new_item
+  - material_diff
+  - threshold_crossed
+  cooldown_minutes: 720
+- topic_id: au_cs_phd_vacancies
+  weight: 3.0
+  filter_expr:
+    keywords:
+    - PhD
+    - position
+    - computer science
+    - machine learning
+    - artificial intelligence
+    - supervisor
+    - expression of interest
+    exclude_keywords:
+    - postdoctoral
+    - PR required
+    - domestic
+  trigger_on:
+  - new_item
+  - material_diff
+  cooldown_minutes: 360
+- topic_id: au_uni_admissions_requirements
+  weight: 2.0
+  filter_expr:
+    keywords:
+    - admission
+    - English language
+    - IELTS
+    - GPA
+    - equivalency
+    - HDR
+    - fee offset
+  trigger_on:
+  - material_diff
+  - policy_change
+  cooldown_minutes: 1440
+- topic_id: au_skilled_migration_policy
+  weight: 2.5
+  filter_expr:
+    keywords:
+    - skilled occupation list
+    - points test
+    - subclass 189
+    - subclass 190
+    - subclass 491
+    - subclass 485
+    - state nomination
+    - ICT
+    exclude_keywords:
+    - humanitarian
+    - partner visa
+    - student visa fee
+  trigger_on:
+  - policy_change
+  - material_diff
+  - threshold_crossed
+  cooldown_minutes: 180
+- topic_id: au_csc_china_funding_channel
+  weight: 2.0
+  filter_expr:
+    keywords:
+    - 公派
+    - 博士
+    - 澳大利亚
+    - CSC
+    - 奖学金
+    - 选拔
+    - 服务期
+  trigger_on:
+  - new_item
+  - material_diff
+  - policy_change
+  cooldown_minutes: 2880
