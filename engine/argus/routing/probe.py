@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -81,6 +82,7 @@ async def run_detached_replay(
     topic: TopicConfig,
     http_client: GuardedHttpClient | None = None,
     double_check_delay_sec: float = 0.0,
+    baseline_fill_rates: Mapping[str, float] | None = None,
 ) -> DetachedReplayResult:
     """Validate candidate L0 script completely detached from browser cookies/session.
 
@@ -148,7 +150,11 @@ async def run_detached_replay(
                 error="fetch(http_client) must return a list of dicts",
             )
         last_records = [r for r in raw_records if isinstance(r, dict)]
-        last_report = verify_records_against_topic(last_records, topic)
+        last_report = verify_records_against_topic(
+            last_records,
+            topic,
+            baseline_fill_rates=baseline_fill_rates,
+        )
         if not last_report.passed:
             return DetachedReplayResult(
                 passed=False,

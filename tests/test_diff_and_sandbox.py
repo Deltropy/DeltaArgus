@@ -225,3 +225,40 @@ def test_schema_verifier_rejects_raw_dict_stringification_and_browser_shell_summ
     r2 = verify_records_against_topic(browser_shell, topic)
     assert not r2.passed
     assert any("soft-404" in v for v in r2.violations)
+
+
+def test_optional_field_regression_lock_catches_silent_collapse() -> None:
+    from argus.sandbox.verifier import compute_field_fill_rates
+
+    topic = TopicConfig(
+        topic_id="opt_regress",
+        name="Optional Field Regression Test",
+        schedule_cron="0 * * * *",
+        min_sample_count=2,
+        required_schema=[
+            FieldContract(name="title", type="string", required=True, min_fill_rate=1.0),
+            FieldContract(name="principal_investigator", type="string", required=False, min_fill_rate=0.7),
+        ],
+    )
+    baseline_records = [
+        {"title": "Trial A", "principal_investigator": "Dr. Alice"},
+        {"title": "Trial B", "principal_investigator": "Dr. Bob"},
+    ]
+    baseline = compute_field_fill_rates(baseline_records, topic)
+    assert baseline["principal_investigator"] == 1.0
+
+    # New version accidentally drops principal_investigator to 0% -> MUST fail regression lock!
+    regressed = [
+        {"title": "Trial A", "principal_investigator": None},
+        {"title": "Trial B", "principal_investigator": None},
+    ]
+    report_bad = verify_records_against_topic(regressed, topic, baseline_fill_rates=baseline)
+    assert not report_bad.passed
+    assert any("regressed" in v and "principal_investigator" in v for v in report_bad.violations)
+
+    # Preserving >= 50% of baseline passes cleanly.
+    preserved = [
+        {"title": "Trial A", "principal_investigator": "Dr. Alice"},
+        {"title": "Trial B", "principal_investigator": None},
+    ]
+    assert verify_records_against_topic(preserved, topic, baseline_fill_rates=baseline).passed

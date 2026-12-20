@@ -96,9 +96,28 @@ def _is_valid_value(value: Any, field: FieldContract) -> bool:
     return False
 
 
+def compute_field_fill_rates(
+    records: Sequence[Mapping[str, Any]],
+    topic: TopicConfig,
+) -> dict[str, float]:
+    """Compute per-field valid fill rates across a sample of records (used as regression baselines)."""
+    total = len(records)
+    if total == 0:
+        return {}
+    return {
+        field.name: round(
+            sum(1 for rec in records if _is_valid_value(rec.get(field.name), field)) / total,
+            4,
+        )
+        for field in topic.required_schema
+    }
+
+
 def verify_records_against_topic(
     records: Sequence[Mapping[str, Any]],
     topic: TopicConfig,
+    *,
+    baseline_fill_rates: Mapping[str, float] | None = None,
 ) -> VerificationReport:
     """Enforce min_sample_count, field type/value sanity, and protected min_fill_rate contracts."""
     total = len(records)
@@ -131,6 +150,19 @@ def verify_records_against_topic(
             violations.append(
                 f"field '{field.name}' fill_rate {rate:.3f} < required {field.min_fill_rate:.3f} ({valid}/{total})"
             )
+        elif (
+            not field.required
+            and baseline_fill_rates is not None
+            and baseline_fill_rates.get(field.name, 0.0) >= 0.50
+        ):
+            base_rate = baseline_fill_rates[field.name]
+            floor = max(0.20, round(base_rate * 0.5, 4))
+            if rate < floor:
+                ok = False
+                violations.append(
+                    f"optional field '{field.name}' regressed from baseline {base_rate:.3f} to {rate:.3f} "
+                    f"(min {floor:.3f}); preserve existing field extraction"
+                )
         summaries.append(
             FieldCheckSummary(
                 field_name=field.name,

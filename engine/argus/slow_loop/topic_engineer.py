@@ -20,6 +20,7 @@ from argus.contracts import (
     TicketOutcome,
     TicketPhase,
     TicketReceipt,
+    TicketType,
     TopicConfig,
 )
 from argus.fast_loop.runner import load_topic_config
@@ -27,6 +28,8 @@ from argus.routing.classifier import recommend_next_tier
 from argus.routing.http_client import GuardedHttpClient
 from argus.routing.probe import ProbeBackend, ProbeOutcome, run_detached_replay
 from argus.sandbox.git_ops import commit_workspace_paths, is_git_repo, rollback_workspace_paths
+from argus.sandbox.verifier import compute_field_fill_rates
+from argus.storage.streams import load_latest_payloads
 
 MAX_PATCH_RETRIES = 2
 MAX_PROBE_RETRIES = 1
@@ -378,11 +381,22 @@ class TopicEngineer:
                 if last_patch is None:
                     return make_fail("VERIFY invoked without PATCH proposal")
                 steps_used += 1
+                baseline_rates: dict[str, float] | None = None
+                if ticket.type == TicketType.TOPIC_EXTEND:
+                    prev_records = load_latest_payloads(
+                        self._repo_root / "data" / "streams",
+                        topic.topic_id,
+                        limit=50,
+                    )
+                    if len(prev_records) >= topic.min_sample_count:
+                        baseline_rates = compute_field_fill_rates(prev_records, topic)
+
                 replay = await run_detached_replay(
                     fetcher_source=last_patch.fetcher_source,
                     topic=topic,
                     http_client=self._http_client,
                     double_check_delay_sec=self._double_check_delay_sec,
+                    baseline_fill_rates=baseline_rates,
                 )
                 if replay.verification is not None:
                     last_sample_count = replay.verification.sample_count
