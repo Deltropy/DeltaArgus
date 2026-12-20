@@ -50,7 +50,7 @@ target-version = "py312"
 src = ["engine", "tests"]
 
 [tool.ruff.lint.per-file-ignores]
-"workspace/topics/*/fetcher.py" = ["BLE001", "UP017", "SIM", "TRY", "PIE", "F401", "F841"]
+"workspace/topics/*/fetcher.py" = ["BLE001", "UP017", "SIM", "TRY", "PIE", "F401", "F841", "S110", "S112"]
 
 [tool.mypy]
 python_version = "3.12"
