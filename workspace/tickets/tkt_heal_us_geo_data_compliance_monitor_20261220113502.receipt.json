@@ -1,0 +1,15 @@
+{
+  "ticket_id": "tkt_heal_us_geo_data_compliance_monitor_20261220113502",
+  "topic_id": "us_geo_data_compliance_monitor",
+  "outcome": "READY",
+  "new_version": "v0.3",
+  "active_tier": "L0b",
+  "metrics": {
+    "steps_used": 6,
+    "cost_usd": 0.004186,
+    "sample_count": 242,
+    "required_fill_rate": 1.0
+  },
+  "git_commit": "3240cfa",
+  "human_action_required": null
+}

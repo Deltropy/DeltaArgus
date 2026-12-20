@@ -1,0 +1,15 @@
+{
+  "ticket_id": "tkt_heal_au_phd_funding_scholarships_20261220113502",
+  "topic_id": "au_phd_funding_scholarships",
+  "outcome": "FAILED",
+  "new_version": null,
+  "active_tier": "L2",
+  "metrics": {
+    "steps_used": 8,
+    "cost_usd": 0.006993,
+    "sample_count": 3,
+    "required_fill_rate": 1.0
+  },
+  "git_commit": null,
+  "human_action_required": null
+}

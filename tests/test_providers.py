@@ -356,3 +356,46 @@ async def test_aihot_client_exa_parser_and_on_demand_search_router() -> None:
     # 3. Direct parser check
     parsed = parse_exa_keyless_hits("Title: One\nURL: https://one.example.com/a\nText")
     assert len(parsed) == 1 and parsed[0].url == "https://one.example.com/a"
+
+
+async def test_live_prober_replenishes_fresh_urls_during_topic_heal() -> None:
+    import json
+
+    def tavily_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        assert body.get("include_domains") == ["edu.au"]
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {"title": "Old Dead URL", "url": "https://uts.edu.au/dead", "content": "...", "score": 0.9},
+                    {"title": "Fresh Monash RTP", "url": "https://www.monash.edu.au/rtp", "content": "...", "score": 0.88},
+                ]
+            },
+        )
+
+    def fc_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"success": True, "data": {"markdown": "# Live Seed\nRTP details", "metadata": {"title": "Seed"}}},
+        )
+
+    tavily = TavilySearchClient(api_key="tvly-test", transport=httpx.MockTransport(tavily_handler))
+    fc = FirecrawlScrapeClient(api_key="fc-test", transport=httpx.MockTransport(fc_handler))
+    prober = LiveProbeBackend(tavily=tavily, firecrawl=fc)
+    topic = TopicConfig(
+        topic_id="au_scholarships",
+        name="AU Scholarships",
+        schedule_cron="0 4 * * 1",
+        scope={
+            "source_domain": "www.flinders.edu.au",
+            "seed_url": "https://www.flinders.edu.au/rtp",
+            "search_queries": ["Research Training Program scholarship international PhD Australia"],
+            "candidate_urls": ["https://www.flinders.edu.au/rtp", "https://uts.edu.au/dead"],
+        },
+        required_schema=[FieldContract(name="title", type="string")],
+    )
+    out = await prober.probe(topic, target_tier=AcquisitionTier.L2, context={"ticket_type": "TOPIC_HEAL"})
+    assert out.status == "ok"
+    assert len(out.sample_records) == 2
+    assert out.sample_records[1]["fresh_replacement_urls"] == ["https://www.monash.edu.au/rtp"]
