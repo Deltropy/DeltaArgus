@@ -6,3 +6,4 @@
 | `www2.daad.de` | `pending_probe` | `unknown` | 待 `TOPIC_CREATE` 首次 L3 抓包探路与 Detached Replay 验证 | - | - |
 | `make-it-in-germany.com` | `L0a` | `n/a` | 页面去噪块级 Diff + Email Newsletter Inbound | - | `2026-12-20` |
 | `www.arbeitnow.com` | `L0a` | `true` | LLM-generated L0a fetcher via deepseek-flash (attempt 3) | - | `2026-12-20` |
+| `www.homeaffairs.gov.au` | `L2` | `n/a` | LLM-generated L2 fetcher via deepseek-flash (attempt 2) | - | `2026-12-20` |
