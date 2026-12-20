@@ -85,6 +85,11 @@ _SPA_MOUNT_DIV_RE = re.compile(
     r"(?:<!--[\s\S]*?-->\s*)*(?:loading\.{0,3}|加载中\.{0,3})?\s*</div>",
     re.IGNORECASE,
 )
+_UNSUPPORTED_BROWSER_RE = re.compile(
+    r"(?:you are using an unsupported browser|your browser is (?:no longer )?supported|"
+    r"please (?:upgrade|update) your browser)",
+    re.IGNORECASE,
+)
 _LOGIN_PATH_RE = re.compile(r"/(?:login|signin|sign-in|auth/login|sso|oauth/authorize)(?:/|$)", re.IGNORECASE)
 _LINK_TAG_RE = re.compile(r"<link\b([^>]*?)/?>", re.IGNORECASE)
 _ATTR_RE = re.compile(r'([a-z][a-z0-9:-]*)\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s"\'=<>`]+))', re.IGNORECASE)
@@ -191,6 +196,14 @@ def classify_response(
         return ClassificationResult("blocked", PageBlockKind.WAF, f"Fake-200 WAF ({title or 'blocked'})", http_status)
     if _SOFT_404_TITLE_RE.match(title_head) or (not article_like and len(visible) < 1500 and _SOFT_404_BODY_RE.match(lead)):
         return ClassificationResult("error", None, f"Soft-404 ({title or 'not found'})", http_status)
+
+    if not is_markdown and not article_like and len(visible) < 1200 and _UNSUPPORTED_BROWSER_RE.search(lead):
+        return ClassificationResult(
+            "blocked",
+            PageBlockKind.SPA_SHELL,
+            "Unsupported-browser shell requires rendered browser or API endpoint",
+            http_status,
+        )
 
     if not is_markdown and len(visible) < 80:
         is_empty_shell = (

@@ -14,9 +14,11 @@ from argus.contracts import FieldContract, TopicConfig
 _SOFT_404_TITLE_RE = re.compile(r"^(?:404|error\s*404|page\s+not\s+found|not\s+found)\b", re.IGNORECASE)
 _SOFT_404_BODY_RE = re.compile(
     r"(?:page\s+not\s+found|requested\s+(?:item|page)\s+(?:was|could)\s+not\s+(?:be\s+)?found|"
-    r"we\s+can['’]t\s+find\s+the\s+page\s+you['’]re\s+looking\s+for)",
+    r"we\s+can['’]t\s+find\s+the\s+page\s+you['’]re\s+looking\s+for|"
+    r"you\s+are\s+using\s+an\s+unsupported\s+browser)",
     re.IGNORECASE,
 )
+_RAW_DICT_LEAK_RE = re.compile(r"^\s*\{['\"][^'\"]+['\"]\s*:")
 
 
 def _is_soft_404_record(rec: Mapping[str, Any]) -> bool:
@@ -25,6 +27,10 @@ def _is_soft_404_record(rec: Mapping[str, Any]) -> bool:
         return True
     summary = str(rec.get("summary") or "").strip()
     return bool(summary and _SOFT_404_BODY_RE.search(summary))
+
+
+def _is_raw_dict_string(value: Any) -> bool:
+    return isinstance(value, str) and bool(_RAW_DICT_LEAK_RE.match(value))
 
 
 @dataclass(frozen=True)
@@ -53,6 +59,8 @@ def _is_valid_value(value: Any, field: FieldContract) -> bool:
     ftype = field.type
     if ftype == "string":
         if not isinstance(value, str) or not value.strip():
+            return False
+        if _is_raw_dict_string(value):
             return False
         return field.pattern is None or bool(re.search(field.pattern, value))
     if ftype == "integer":
@@ -109,6 +117,12 @@ def verify_records_against_topic(
 
     for field in topic.required_schema:
         valid = sum(1 for rec in records if _is_valid_value(rec.get(field.name), field))
+        if field.type == "string":
+            dict_leaks = sum(1 for rec in records if _is_raw_dict_string(rec.get(field.name)))
+            if dict_leaks > 0:
+                violations.append(
+                    f"field '{field.name}' has {dict_leaks} raw dict stringification leak(s) (e.g. \"{{'key': ...}}\"); extract nested text instead of str(dict)"
+                )
         rate = (valid / total) if total > 0 else 0.0
         ok = rate >= field.min_fill_rate if field.required else True
         if field.required:

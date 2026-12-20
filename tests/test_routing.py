@@ -157,3 +157,35 @@ async def test_guarded_http_client_304_and_credential_redirect_block() -> None:
 
     with pytest.raises(SSRFBlockedError):
         await client.get("https://api.example.com/redirect-away", headers={"X-API-Key": "secret"})
+
+
+def test_classifier_flags_unsupported_browser_shell_without_false_positive_on_articles() -> None:
+    shell_html = (
+        "<html><head><title>eCFR :: 28 CFR Part 202</title></head>"
+        "<body><div>Site Feedback You are using an unsupported browser. "
+        "This web site is designed for the current versions of Microsoft Edge and Chrome.</div></body></html>"
+    )
+    res_shell = classify_response(
+        body=shell_html,
+        content_type="text/html",
+        asked_url="https://www.ecfr.gov/on/2025-04-08/title-28/part-202",
+        landed_url="https://www.ecfr.gov/on/2025-04-08/title-28/part-202",
+        http_status=200,
+    )
+    assert res_shell.status == "blocked"
+    assert res_shell.block_kind == PageBlockKind.SPA_SHELL
+
+    real_article = (
+        "<html><head><title>Browser Compatibility Guide</title></head><body><article>"
+        "<p>Many legacy sites show a banner saying you are using an unsupported browser.</p>"
+        "<p>" + ("Detailed engineering analysis of modern web standards. " * 20) + "</p>"
+        "</article></body></html>"
+    )
+    res_ok = classify_response(
+        body=real_article,
+        content_type="text/html",
+        asked_url="https://docs.example.com/guide",
+        landed_url="https://docs.example.com/guide",
+        http_status=200,
+    )
+    assert res_ok.status == "ok"

@@ -190,3 +190,38 @@ def test_schema_verifier_rejects_soft_404_dead_pages() -> None:
     report = verify_records_against_topic(dead_records, topic)
     assert not report.passed
     assert any("soft-404" in v for v in report.violations)
+
+
+def test_schema_verifier_rejects_raw_dict_stringification_and_browser_shell_summary() -> None:
+    topic = TopicConfig(
+        topic_id="leak_check",
+        name="Leak Check",
+        schedule_cron="0 * * * *",
+        min_sample_count=1,
+        required_schema=[
+            FieldContract(name="title", type="string", min_fill_rate=1.0),
+            FieldContract(name="site_name", type="string", min_fill_rate=1.0),
+            FieldContract(name="summary", type="string", min_fill_rate=1.0),
+        ],
+    )
+    leaked = [
+        {
+            "title": "Lung AI Trial",
+            "site_name": "{'fullName': 'University of Florida', 'class': 'OTHER'}",
+            "summary": "Real trial summary.",
+        }
+    ]
+    r1 = verify_records_against_topic(leaked, topic)
+    assert not r1.passed
+    assert any("raw dict stringification" in v for v in r1.violations)
+
+    browser_shell = [
+        {
+            "title": "eCFR 28 CFR 202",
+            "site_name": "DOJ",
+            "summary": "Site Feedback You are using an unsupported browser. Please upgrade.",
+        }
+    ]
+    r2 = verify_records_against_topic(browser_shell, topic)
+    assert not r2.passed
+    assert any("soft-404" in v for v in r2.violations)
