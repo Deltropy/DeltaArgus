@@ -1,47 +1,51 @@
 topic_id: de_arbeitnow_jobs
 name: 德国英语友好科技与工程岗位 (Arbeitnow Public Job Board API)
-version: v0.1
-status: draft
+version: v0.2
+status: active
 active_tier: L0a
-downgrade_feasible: null
-schedule_cron: "0 */6 * * *"
+downgrade_feasible: true
+schedule_cron: 0 */6 * * *
 scope:
   region: DE
-  languages: ["en", "de"]
+  languages:
+  - en
+  - de
   source_domain: www.arbeitnow.com
   api_endpoint: https://www.arbeitnow.com/api/job-board-api
-  covers: ["skilled_jobs", "english_friendly_tech"]
-entrypoint: null
+  covers:
+  - skilled_jobs
+  - english_friendly_tech
+entrypoint: fetcher.py
 min_sample_count: 15
 required_schema:
-  - name: slug
-    type: string
-    required: true
-    min_fill_rate: 1.0
-  - name: title
-    type: string
-    required: true
-    min_fill_rate: 0.98
-  - name: company_name
-    type: string
-    required: true
-    min_fill_rate: 0.95
-  - name: location
-    type: string
-    required: true
-    min_fill_rate: 0.90
-  - name: remote
-    type: boolean
-    required: true
-    min_fill_rate: 0.95
-  - name: published_at
-    type: date
-    required: true
-    min_fill_rate: 0.95
-  - name: url
-    type: url
-    required: true
-    min_fill_rate: 1.0
+- name: slug
+  type: string
+  required: true
+  min_fill_rate: 1.0
+- name: title
+  type: string
+  required: true
+  min_fill_rate: 0.98
+- name: company_name
+  type: string
+  required: true
+  min_fill_rate: 0.95
+- name: location
+  type: string
+  required: true
+  min_fill_rate: 0.9
+- name: remote
+  type: boolean
+  required: true
+  min_fill_rate: 0.95
+- name: published_at
+  type: date
+  required: true
+  min_fill_rate: 0.95
+- name: url
+  type: url
+  required: true
+  min_fill_rate: 1.0
 regression_guards:
-  - "slug must remain non-empty unique identifier"
-  - "published_at must be ISO-8601 date string converted from unix epoch created_at"
+- slug must remain non-empty unique identifier
+- published_at must be ISO-8601 date string converted from unix epoch created_at
