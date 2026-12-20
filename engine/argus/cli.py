@@ -13,6 +13,7 @@ from argus.config import ArgusSettings
 from argus.contracts import TicketEnvelope, TicketPriority, TicketRequester, TicketType
 from argus.fast_loop.event_bus import load_all_subscriptions
 from argus.fast_loop.runner import load_topic_config, run_topic_fast_loop
+from argus.fast_loop.scheduler import run_all_active_topics
 from argus.providers.llm import LLMPatchGenerator, OpenAICompatLLM
 from argus.providers.router import AIHotSearchClient, SearchRouter
 from argus.providers.search import (
@@ -328,6 +329,45 @@ async def _cmd_onboard_project(repo_root: Path, goal: str) -> int:
         await db.close()
 
 
+async def _cmd_run_all(repo_root: Path, *, auto_heal: bool = False) -> int:
+    settings = ArgusSettings.from_env(repo_root)
+    db = await open_db(repo_root / "data" / "argus.db")
+    try:
+        ledger = PaidReceiptLedger(db)
+        firecrawl, jina = _build_l2_clients(settings, ledger)
+        http_client = GuardedHttpClient(l2_scraper=firecrawl, l2_fallback_scraper=jina)
+        mailbox = TicketMailbox(db, tickets_archive_dir=repo_root / "workspace" / "tickets")
+        engineer = None
+        if auto_heal and settings.llm_api_key:
+            llm = OpenAICompatLLM(
+                base_url=settings.llm_base_url,
+                api_key=settings.llm_api_key,
+                model=settings.llm_model,
+                ledger=ledger,
+            )
+            search_router = _build_search_router(settings, ledger)
+            prober = LiveProbeBackend(http_client=http_client, tavily=search_router, firecrawl=firecrawl, jina=jina)
+            engineer = TopicEngineer(
+                repo_root=repo_root,
+                prober=prober,
+                patcher=LLMPatchGenerator(llm),
+                http_client=http_client,
+            )
+        report = await run_all_active_topics(
+            workspace_root=repo_root / "workspace",
+            streams_root=repo_root / "data" / "streams",
+            db=db,
+            http_client=http_client,
+            mailbox=mailbox,
+            engineer=engineer,
+            auto_heal=auto_heal,
+        )
+        print(json.dumps(asdict(report), ensure_ascii=False, indent=2, default=str))
+        return 0 if report.failed == 0 else 2
+    finally:
+        await db.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="argus", description="DeltaArgus Adaptive Research Engine CLI")
     parser.add_argument("--root", type=Path, default=_default_repo_root(), help="Repository root directory")
@@ -339,12 +379,19 @@ def main(argv: list[str] | None = None) -> int:
     p_run = sub.add_parser("run-topic", help="Execute a Topic's deterministic L0 fast loop")
     p_run.add_argument("topic_id", help="Topic ID under workspace/topics/")
 
+    p_run_all = sub.add_parser("run-all", help="Run all active Topics in Hop-1->Hop-2 topological order with health monitoring")
+    p_run_all.add_argument("--auto-heal", action="store_true", help="Automatically execute enqueued TOPIC_HEAL tickets via Topic Engineer")
+
     p_create = sub.add_parser("create-topic", help="Run Topic Engineer slow loop to probe, generate, verify, and commit fetcher.py")
     p_create.add_argument("topic_id", help="Topic ID under workspace/topics/")
 
     p_extend = sub.add_parser("extend-topic", help="Run Topic Engineer on a TOPIC_EXTEND ticket with precision tuning instructions")
     p_extend.add_argument("topic_id", help="Topic ID under workspace/topics/")
     p_extend.add_argument("instruction", help="Refinement / filter / enrichment instruction for Topic Engineer")
+
+    p_heal = sub.add_parser("heal-topic", help="Run Topic Engineer on an urgent TOPIC_HEAL ticket to repair a degraded Topic")
+    p_heal.add_argument("topic_id", help="Topic ID under workspace/topics/")
+    p_heal.add_argument("--reason", default="Manual TOPIC_HEAL requested", help="Observed error or drift reason")
 
     sub.add_parser("list-workspace", help="Validate and list configured Topics and Project subscriptions")
     sub.add_parser("check-providers", help="Verify DeepSeek LLM, Tavily, Firecrawl, and Exa keyless connectivity")
@@ -359,6 +406,8 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_cmd_onboard_project(root, args.goal))
     if args.command == "run-topic":
         return asyncio.run(_cmd_run_topic(root, args.topic_id))
+    if args.command == "run-all":
+        return asyncio.run(_cmd_run_all(root, auto_heal=args.auto_heal))
     if args.command == "create-topic":
         return asyncio.run(_cmd_create_topic(root, args.topic_id))
     if args.command == "extend-topic":
@@ -368,6 +417,15 @@ def main(argv: list[str] | None = None) -> int:
                 args.topic_id,
                 ticket_type=TicketType.TOPIC_EXTEND,
                 instruction=args.instruction,
+            )
+        )
+    if args.command == "heal-topic":
+        return asyncio.run(
+            _cmd_create_topic(
+                root,
+                args.topic_id,
+                ticket_type=TicketType.TOPIC_HEAL,
+                instruction=args.reason,
             )
         )
     if args.command == "list-workspace":
