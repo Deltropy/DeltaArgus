@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import aiosqlite
 
@@ -94,3 +95,39 @@ class AppendOnlyStreamStore:
         )
         await self._db.commit()
         return AppendResult(written=True, change_kind=change_kind, stream_file=stream_file, line_diff=line_diff)
+
+
+def load_latest_payloads(
+    streams_root: Path,
+    topic_id: str,
+    *,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    """Read the latest deduplicated payloads from an upstream Topic's JSONL stream for 2-hop enrichment."""
+    topic_dir = streams_root / topic_id
+    if not topic_dir.exists():
+        return []
+    files = sorted(topic_dir.glob("*.jsonl"), reverse=True)
+    seen_urls: set[str] = set()
+    results: list[dict[str, Any]] = []
+    for path in files:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for raw in reversed(lines):
+            if not raw.strip():
+                continue
+            try:
+                evt = json.loads(raw)
+            except ValueError:
+                continue
+            payload = evt.get("payload")
+            if not isinstance(payload, dict):
+                continue
+            dedup_key = str(evt.get("url") or payload.get("grant_id") or payload.get("url") or evt.get("event_id") or "")
+            if dedup_key and dedup_key in seen_urls:
+                continue
+            if dedup_key:
+                seen_urls.add(dedup_key)
+            results.append(payload)
+            if len(results) >= limit:
+                return results
+    return results

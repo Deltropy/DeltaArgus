@@ -23,6 +23,7 @@ from argus.slow_loop.project_architect import ProjectArchitect
 from argus.slow_loop.topic_engineer import TopicEngineer
 from argus.storage.db import open_db
 from argus.storage.receipts import PaidReceiptLedger
+from argus.storage.streams import load_latest_payloads
 
 
 def _default_repo_root() -> Path:
@@ -146,7 +147,13 @@ async def _cmd_check_providers(repo_root: Path) -> int:
         await db.close()
 
 
-async def _cmd_create_topic(repo_root: Path, topic_id: str) -> int:
+async def _cmd_create_topic(
+    repo_root: Path,
+    topic_id: str,
+    *,
+    ticket_type: TicketType = TicketType.TOPIC_CREATE,
+    instruction: str | None = None,
+) -> int:
     settings = ArgusSettings.from_env(repo_root)
     if not settings.llm_api_key:
         raise RuntimeError("LLM_API_KEY is required in .env to run Topic Engineer")
@@ -166,6 +173,11 @@ async def _cmd_create_topic(repo_root: Path, topic_id: str) -> int:
             else None
         )
         http_client = GuardedHttpClient(l2_scraper=firecrawl)
+        topic_cfg = load_topic_config(repo_root / "workspace", topic_id)
+        if topic_cfg.upstream_topic_id:
+            http_client.upstream_records = load_latest_payloads(
+                repo_root / "data" / "streams", topic_cfg.upstream_topic_id
+            )
         prober = LiveProbeBackend(http_client=http_client, tavily=tavily, firecrawl=firecrawl)
         patcher = LLMPatchGenerator(llm)
         engineer = TopicEngineer(
@@ -177,13 +189,15 @@ async def _cmd_create_topic(repo_root: Path, topic_id: str) -> int:
         mailbox = TicketMailbox(db, tickets_archive_dir=repo_root / "workspace" / "tickets")
 
         now = datetime.now(UTC)
+        prefix = "extend" if ticket_type == TicketType.TOPIC_EXTEND else "create"
         ticket = TicketEnvelope(
-            ticket_id=f"tkt_create_{topic_id}_{now.strftime('%Y%m%d%H%M%S')}",
-            type=TicketType.TOPIC_CREATE,
+            ticket_id=f"tkt_{prefix}_{topic_id}_{now.strftime('%Y%m%d%H%M%S')}",
+            type=ticket_type,
             topic_id=topic_id,
-            idempotency_key=f"create:{topic_id}:{now.strftime('%Y%m%d%H%M%S')}",
+            idempotency_key=f"{prefix}:{topic_id}:{now.strftime('%Y%m%d%H%M%S')}",
             requester=TicketRequester(kind="project_architect", ref_id="cli"),
             created_at=now,
+            payload={"instruction": instruction} if instruction else {},
         )
         await mailbox.enqueue(ticket)
         claimed = await mailbox.claim_next(topic_id=topic_id)
@@ -261,6 +275,10 @@ def main(argv: list[str] | None = None) -> int:
     p_create = sub.add_parser("create-topic", help="Run Topic Engineer slow loop to probe, generate, verify, and commit fetcher.py")
     p_create.add_argument("topic_id", help="Topic ID under workspace/topics/")
 
+    p_extend = sub.add_parser("extend-topic", help="Run Topic Engineer on a TOPIC_EXTEND ticket with precision tuning instructions")
+    p_extend.add_argument("topic_id", help="Topic ID under workspace/topics/")
+    p_extend.add_argument("instruction", help="Refinement / filter / enrichment instruction for Topic Engineer")
+
     sub.add_parser("list-workspace", help="Validate and list configured Topics and Project subscriptions")
     sub.add_parser("check-providers", help="Verify DeepSeek LLM, Tavily, Firecrawl, and Exa keyless connectivity")
 
@@ -276,6 +294,15 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_cmd_run_topic(root, args.topic_id))
     if args.command == "create-topic":
         return asyncio.run(_cmd_create_topic(root, args.topic_id))
+    if args.command == "extend-topic":
+        return asyncio.run(
+            _cmd_create_topic(
+                root,
+                args.topic_id,
+                ticket_type=TicketType.TOPIC_EXTEND,
+                instruction=args.instruction,
+            )
+        )
     if args.command == "list-workspace":
         return _cmd_list_workspace(root)
     if args.command == "check-providers":

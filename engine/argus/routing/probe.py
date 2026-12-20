@@ -16,6 +16,9 @@ from argus.sandbox.verifier import VerificationReport, verify_records_against_to
 class _EmptySourceStubClient:
     """Zero-network stub returning empty payloads to catch hardcoded/fabricated fallback records."""
 
+    def __init__(self) -> None:
+        self.upstream_records: list[dict[str, Any]] = []
+
     async def get(self, url: str, **_kwargs: Any) -> GuardedHttpResponse:
         return GuardedHttpResponse(
             status_code=200,

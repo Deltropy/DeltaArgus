@@ -20,7 +20,11 @@ from argus.fast_loop.event_bus import PubSubEventBus
 from argus.routing.http_client import GuardedHttpClient
 from argus.sandbox.ast_guard import validate_fetcher_ast
 from argus.sandbox.verifier import VerificationReport, verify_records_against_topic
-from argus.storage.streams import AppendOnlyStreamStore, decide_backfill_reason
+from argus.storage.streams import (
+    AppendOnlyStreamStore,
+    decide_backfill_reason,
+    load_latest_payloads,
+)
 
 
 @dataclass(frozen=True)
@@ -33,6 +37,7 @@ class FastLoopRunSummary:
     first_import: bool
     verification: VerificationReport
     woken_projects: tuple[str, ...] = ()
+    upstream_records_loaded: int = 0
 
 
 def load_topic_config(workspace_root: Path, topic_id: str) -> TopicConfig:
@@ -91,6 +96,12 @@ async def run_topic_fast_loop(
     fetcher_path = workspace_root / "topics" / topic_id / topic.entrypoint
     fetch_fn = _load_validated_fetcher(fetcher_path)
     client = http_client or GuardedHttpClient()
+
+    upstream_loaded = 0
+    if topic.upstream_topic_id:
+        upstream_payloads = load_latest_payloads(streams_root, topic.upstream_topic_id)
+        client.upstream_records = upstream_payloads
+        upstream_loaded = len(upstream_payloads)
 
     async with db.execute(
         "SELECT initialized_at FROM topic_state WHERE topic_id=?", (topic_id,)
@@ -205,4 +216,5 @@ async def run_topic_fast_loop(
         first_import=first_import,
         verification=report,
         woken_projects=tuple(sorted(woken)),
+        upstream_records_loaded=upstream_loaded,
     )

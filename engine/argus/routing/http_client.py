@@ -77,6 +77,7 @@ class GuardedHttpClient:
         self._private_hosts = tuple(private_hosts)
         self._transport = transport
         self._l2_scraper = l2_scraper
+        self.upstream_records: list[dict[str, Any]] = []
 
     async def scrape_markdown(self, url: str) -> tuple[str, str]:
         """Fetch clean page text/markdown: tries L0a direct first, escalates to L2 Firecrawl on WAF/SPA."""

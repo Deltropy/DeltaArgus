@@ -150,3 +150,83 @@ async def test_de_ba_jobs_fast_loop_end_to_end(tmp_path: Path) -> None:
         assert '+"title": "Senior' in lines_3[-1]["line_diff"]
     finally:
         await db.close()
+
+
+async def test_two_hop_runner_injects_upstream_stream_payloads(tmp_path: Path) -> None:
+    ws = tmp_path / "workspace"
+    (ws / "topics" / "hop2_enrich").mkdir(parents=True)
+    (ws / "projects").mkdir(parents=True)
+    (ws / "topics" / "hop2_enrich" / "topic.yaml").write_text(
+        """
+topic_id: hop2_enrich
+name: Hop 2 Enrichment Test
+version: v0.2
+status: active
+role: entity_enrichment
+active_tier: L0a
+schedule_cron: "0 5 * * 2"
+upstream_topic_id: hop1_registry
+join_keys: ["institution"]
+entrypoint: fetcher.py
+min_sample_count: 1
+required_schema:
+  - name: title
+    type: string
+    required: true
+    min_fill_rate: 1.0
+  - name: url
+    type: url
+    required: true
+    min_fill_rate: 1.0
+  - name: matched_grant_id
+    type: string
+    required: true
+    min_fill_rate: 1.0
+""",
+        encoding="utf-8",
+    )
+    (ws / "topics" / "hop2_enrich" / "fetcher.py").write_text(
+        """
+async def fetch(http_client):
+    out = []
+    for rec in getattr(http_client, "upstream_records", []):
+        out.append({
+            "title": f"Enriched {rec['institution']}",
+            "url": "https://example.edu.au/project/1",
+            "matched_grant_id": rec["grant_id"],
+        })
+    return out
+""",
+        encoding="utf-8",
+    )
+
+    streams_dir = tmp_path / "streams"
+    up_dir = streams_dir / "hop1_registry"
+    up_dir.mkdir(parents=True)
+    (up_dir / "2026-12.jsonl").write_text(
+        json.dumps(
+            {
+                "event_id": "evt_1",
+                "url": "https://dataportal.arc.gov.au/RGS/API/grants/DP260101187",
+                "payload": {"grant_id": "DP260101187", "institution": "University of Wollongong"},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    db = await open_db(tmp_path / "argus.db")
+    try:
+        client = GuardedHttpClient(allow_private=True)
+        run = await run_topic_fast_loop(
+            workspace_root=ws,
+            streams_root=streams_dir,
+            db=db,
+            topic_id="hop2_enrich",
+            http_client=client,
+        )
+        assert run.verification.passed
+        assert run.upstream_records_loaded == 1
+        assert run.created_count == 1
+    finally:
+        await db.close()

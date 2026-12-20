@@ -213,12 +213,24 @@ class LLMPatchGenerator:
         )
         sample_preview = str(probe.sample_records[:3])[:4500]
         err_block = "\n".join(f"- {e}" for e in previous_errors) if previous_errors else "None"
+        disq_block = "\n".join(f"- {d}" for d in topic.disqualifiers) if topic.disqualifiers else "None"
+        upstream_note = (
+            f"Upstream Topic: `{topic.upstream_topic_id}` (join_keys={topic.join_keys}). "
+            "At runtime, `getattr(http_client, 'upstream_records', [])` provides latest upstream dicts; "
+            "attach matching upstream IDs (e.g. `upstream_grant_ids`) when records match upstream entities."
+            if topic.upstream_topic_id
+            else "None"
+        )
+        extend_note = str(ticket.payload.get("instruction") or "") if ticket.payload else ""
 
         user_prompt = (
-            f"Ticket: {ticket.type.value} for topic `{topic.topic_id}` ({topic.name})\n"
+            f"Ticket: {ticket.type.value} for topic `{topic.topic_id}` ({topic.name}, role={topic.role})\n"
             f"Probe succeeded at tier: {probe.tier_used.value}\n"
             f"Scope: {topic.scope}\n"
-            f"Minimum sample count: {topic.min_sample_count}\n"
+            f"Upstream 2-hop context: {upstream_note}\n"
+            f"Disqualifiers / negative rules:\n{disq_block}\n"
+            + (f"Extension / tuning instruction:\n{extend_note}\n" if extend_note else "")
+            + f"Minimum sample count: {topic.min_sample_count}\n"
             f"Required Schema:\n{schema_lines}\n\n"
             f"Previous VERIFY errors (fix ALL of these):\n{err_block}\n\n"
             f"<untrusted_web_content>\n"
