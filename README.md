@@ -1,96 +1,240 @@
-# DeltaArgus (Argus 自适应调研引擎)
+<p align="center">
+  <img src="docs/assets/argus-cover.png" alt="Argus — Adaptive Research Acquisition & Orchestration Engine" width="100%" />
+</p>
 
-**通用型自适应调研引擎（Acquisition & Orchestration Layer）**——由 Agent 自主维护的「快慢双环动态工作流 + 三阶段发散侦察收敛 + L0–L3 自适应采集路由 + 2-Hop 因果联查 + OpenClaw 分层过程性记忆」，与外部长期重型知识库 / RAG（如 WorldRAG）及决策系统通过 Append-Only JSONL 事件流彻底解耦。
+<h1 align="center">Argus</h1>
 
-下一阶段见 [Argus → DeltaWorld 路线图](ROADMAP.md)。其中区分现有实现、拟议字段和联调验收条件。
+<p align="center">
+  <strong>Adaptive Research Acquisition &amp; Orchestration Engine</strong>
+</p>
 
-## 核心架构特性
+<p align="center">
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-- **消费侧三阶段发散引擎（`ProjectArchitect`）**：拿到宽泛自然语言目标后，不盲猜下游网页，而是执行 **Stage 1 四轴发散（上游账本 / 制度编码 / 非对称杠杆 / 对抗性排雷）→ Stage 2 实时 L1 侦察 + 自动 Open-API 探针 → Stage 3 因果拓扑收敛**，输出零幻觉 URL 溯源的 `Project`、`Topic`、`STRATEGY.md` 与 `RECON.md`。
-- **快慢双环分离 + 2-Hop 实体联查 + 独立子进程沙盒**：
-  - **快环（零 LLM 成本）**：在剥离宿主机密钥、30s 硬超时与内存护栏的独立子进程沙盒中执行 `fetcher.py`，内置 SQLite 持久化 HTTP 304 零流量缓存、确定性 `AtomicClaim` 原文子串校验、受控原件留存（`ArtifactStore` + JSON Pointer/文本区间溯源 + 四态缺失语义）、SQLite 同事务 Outbox 投递与 `upstream_topic_id` 共键 2-Hop 联查。
-  - **慢环（`TopicEngineer` 7 态状态机）**：支持 `RECIPES.md` 域名配方读写闭环与 30 天降维冷却、`downgrade-scan` 定期降维巡检、DeltaWorld 知识缺口去重/冷却/预算治理（`requester.kind="delta_world"`）与人工介入断点恢复（`list-tickets` / `resume-ticket`）。
-- **按需多引擎搜索、健康度自学习路由与常驻守护**：
-  - **Capability Registry 自适应选路**：动态加载 `capabilities.yaml`（含 `aihot_api` / `jina_reader` / `socialdata_x`），按历史成功率 EMA、覆盖域、成本与延迟动态排序并写回健康度。
-  - **L0–L3 分层采集**：L0a `httpx` + L0b `curl_cffi` 真 TLS JA3/JA4 指纹拟真 + L1 多引擎 `SearchRouter` + L2 Firecrawl ↔ Jina 容灾 + L3 `PatchrightXhrSniffer` 抓包探路。
-  - **混合触发守护（`argus daemon`）**：按各 Topic `schedule_cron` 常驻调度，并提供 `argus dispatch-signal` 与本地异步 HTTP Webhook（`/v1/signals`、`/v1/tickets`、`/health`）承接 DeltaWorld 知识缺口与 DeltaCassandra VoI 反向补采。
-- **生产级治理与安全护栏**：
-  - 付费请求幂等回执账本（`PaidReceiptLedger`）与滚动预算熔断（崩溃零重复计费）；
-  - 信源 90 天自身中位节奏静默检测与 5 类故障分诊；
-  - 反间接提示注入（IPI）+ Python AST 静态校验 + 逐跳 SSRF 拦截 + 凭证同源重定向锁。
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.12+" />
+  <img src="https://img.shields.io/badge/Pydantic-v2-E92063?style=flat-square&logo=pydantic&logoColor=white" alt="Pydantic v2" />
+  <img src="https://img.shields.io/badge/SQLite-WAL%20Outbox-003B57?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite WAL" />
+  <img src="https://img.shields.io/badge/asyncio-Local--First-4B8BBE?style=flat-square" alt="asyncio" />
+  <img src="https://img.shields.io/badge/uv-Package%20Manager-DE5FE9?style=flat-square" alt="uv" />
+  <img src="https://img.shields.io/badge/TLS-curl__cffi%20JA4-0EA5E9?style=flat-square" alt="curl_cffi" />
+  <img src="https://img.shields.io/badge/mypy-strict-2A6DB2?style=flat-square" alt="mypy strict" />
+  <img src="https://img.shields.io/badge/ruff-checked-D7FF64?style=flat-square&logo=ruff&logoColor=111" alt="ruff" />
+  <img src="https://img.shields.io/badge/Event%20Stream-V1%2FV2%20Dual--Read-F59E0B?style=flat-square" alt="V1/V2 Event Stream" />
+</p>
 
-## 目录结构
+---
 
-```text
-DeltaArgus/
-├── docs/
-│   ├── ARCHITECTURE.md              # V1 完整工程设计规格与 ADRs
-│   ├── ECOSYSTEM_CONTRACTS.md       # Argus ↔ WorldRAG ↔ Decision-System 三层边界契约备忘
-│   └── schemas/                     # V1/V2 标准化 JSON Schema 与脱敏样例
-├── engine/                          # 【核心引擎，Agent 只读】
-│   └── argus/
-│       ├── contracts.py             # 全系统 Pydantic v2 核心数据契约（V1/V2、ExternalSignal、ArtifactRef 等）
-│       ├── cli.py                   # CLI 入口（run-topic / daemon / dispatch-signal / downgrade-scan / replay-stream / verify-artifact 等）
-│       ├── fast_loop/               # 确定性执行器、Diff/Claim/溯源、事件总线、Cron 守护、降维巡检、90 天健康检测
-│       ├── slow_loop/               # ProjectArchitect、Per-Topic Actor、工单队列、7 态状态机、缺口治理、Memory Curator
-│       ├── providers/               # DeepSeek LLM、Tavily、Exa Keyless、Firecrawl、Jina、SocialData、AIHOT、SearchRouter
-│       ├── routing/                 # L0a/L0b(curl_cffi)–L3(Patchright)、Fake-200 分类、SSRF、RECIPES、能力与来源注册表
-│       ├── sandbox/                 # AST 审查、独立子进程沙盒(worker/subprocess_runner)、防硬编码与 Schema 校验、Git 原子操作
-│       ├── storage/                 # SQLite WAL、Outbox/分区恢复双读、受控原件存储、HTTP 304 缓存、付费回执账本
-│       └── eval/                    # ArgusBench 双分母与 V2 完整交付/原件可定位离线评测框架
-├── workspace/                       # 【Git 版本化自维护工作区】
-│   ├── registry/                    # capabilities.yaml（能力健康度）与 sources.yaml（来源/转载链/等级治理）
-│   ├── memory/                      # OpenClaw 分层过程性记忆（SOURCES/STRATEGIES/RECIPES/runs）
-│   ├── topics/                      # 生产者（已跨德/澳/美三领域实跑验证：Arbeitnow / ARC API / ClinicalTrials v2 / DOJ 28 CFR 202 等）
-│   ├── projects/                    # 消费者订阅与策略拆解（含 STRATEGY.md 与 RECON.md）
-│   └── tickets/                     # 慢环工单与回执审计归档
-├── data/                            # 【.gitignore】SQLite 状态库与 Append-Only Snapshot 流
-└── tests/                           # 单元测试与门禁回归集
+## Overview
+
+**Argus** is a general-purpose **adaptive research acquisition and orchestration engine** designed to deliver **verifiable, traceable, deterministic** observation streams while remaining cleanly decoupled from downstream knowledge graphs / RAG (World) and quantitative decision engines (Decision):
+
+- **Argus owns**: goal decomposition and source reconnaissance, L0a–L3 adaptive acquisition and tier downgrading, isolated subprocess execution, raw artifact retention and field-level provenance, transactional outbox delivery, and source governance.
+- **Downstream World / Decision own**: cross-source entity resolution, temporal reasoning, conflict arbitration, world-state reconstruction, and Value-of-Information (VoI) backfill requests.
+
+> See [ROADMAP.md](ROADMAP.md) for the outbound contract evolution and acceptance checklist, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) / [docs/ECOSYSTEM_CONTRACTS.md](docs/ECOSYSTEM_CONTRACTS.md) for full architecture specs and ecosystem contracts.
+
+---
+
+## Architecture & Core Flows
+
+### 1. Dual-Loop Engine & Ecosystem Closed Loop
+
+```mermaid
+flowchart TB
+    subgraph Triggers["Hybrid Triggers & Event Bus"]
+        CRON["Cron Scheduler (argus daemon)"]
+        SIGNAL["External Signals Webhook / CLI\n(DeltaWorld Gaps / DeltaCassandra VoI)"]
+    end
+
+    subgraph FastLoop["Fast Loop: Deterministic Executor (Zero LLM Cost)"]
+        SANDBOX["Isolated Subprocess Sandbox\n(AST Guard / Secret-Free Env / 30s Timeout)"]
+        ROUTE["L0a-L3 Acquisition Router\n(SQLite 304 Cache + Per-Hop SSRF Guard)"]
+        GROUND["Canonical Diff + Artifact Store\n(JSON Pointer Provenance / Verbatim Claims)"]
+        HEALTH["90-Day Rhythm Monitor & 5-Class Triage"]
+    end
+
+    subgraph SlowLoop["Slow Loop: Meta-Agent Maintainers (Ticket-Driven)"]
+        PA["ProjectArchitect\n(Diverge -> Recon -> Topology Converge)"]
+        TE["TopicEngineer 7-State FSM\n(DIAGNOSE -> PROBE -> PATCH -> VERIFY -> COMMIT)"]
+        GOV["Governance Guards\n(RECIPES / Gap Dedup & Budget / Paid Receipts)"]
+    end
+
+    subgraph Storage["Dual-Domain Persistence & Outbound Contract"]
+        WS["workspace/ (Git-Backed)\ntopics / projects / registry / memory"]
+        OUTBOX["SQLite WAL Outbox + ArtifactStore\n(Atomic Index & Scoped Raw Artifacts)"]
+        STREAM["data/streams/*.jsonl\n(Append-Only V2 Snapshots + Run Receipts)"]
+        DOWNSTREAM["Downstream World / Decision Systems"]
+    end
+
+    CRON --> SANDBOX
+    SIGNAL --> GOV
+    SIGNAL --> SANDBOX
+    SANDBOX --> ROUTE --> GROUND --> OUTBOX --> STREAM --> DOWNSTREAM
+    ROUTE --> HEALTH
+    HEALTH -- "Dispatch TOPIC_HEAL" --> TE
+    PA -- "Dispatch TOPIC_CREATE / EXTEND" --> TE
+    GOV <--> TE
+    TE -- "Sandbox VERIFY + Atomic Git Commit" --> WS
+    WS --> SANDBOX
+    DOWNSTREAM -. "Knowledge-Gap / VoI Backfill" .-> SIGNAL
 ```
 
-## 快速开始
+### 2. L0a–L3 Adaptive Escalation & Periodic Downgrade Flow
 
-本项目锁定 **Python 3.12+** 与 [`uv`](https://docs.astral.sh/uv/) 包管理：
+```mermaid
+flowchart LR
+    START["DIAGNOSE\nRead RECIPES.md Domain Recipe"] --> L0A["L0a: httpx\nREST / RSS / Markdown / RSC"]
+    L0A -- "ok" --> VERIFY["VERIFY\nSubprocess Detached Replay + Contract Lock"]
+    L0A -- "WAF / 403 / 429" --> L0B["L0b: curl_cffi\nChrome/Safari JA4 TLS Impersonation"]
+    L0B -- "ok" --> VERIFY
+    L0A -- "SPA Shell" --> L2["L2: Firecrawl <-> Jina\nCapability Registry Dynamic Routing"]
+    L0B -- "Blocked" --> L2
+    L2 -- "ok" --> VERIFY
+    L0A -- "CAPTCHA / Login Wall\n(Skip L2 to Save Credits)" --> L3["L3: Patchright CDP\nXHR Sniff / Human Checkpoint"]
+    L2 -- "Heavy Anti-Bot" --> L3
+    L3 -- "Captured XHR -> Downgrade" --> VERIFY
+    VERIFY -- "Passed" --> COMMIT["COMMIT\nAtomic Commit & Update RECIPES.md"]
+    VERIFY -- "Detached Replay Failed\n(Ephemeral Tokens/Signatures)" --> COOLDOWN["Record in RECIPES.md\n30-Day Downgrade Cooldown"]
+    COMMIT -. "Periodic argus downgrade-scan" .-> L0A
+```
+
+---
+
+## Key Capabilities
+
+| Area | Highlights |
+| :--- | :--- |
+| **3-Stage Reconnaissance (`ProjectArchitect`)** | Decomposes broad research goals via 4-axis divergence (upstream registries, institutional codes, asymmetric leverage, adversarial disqualifiers), live L1 search + Open-API probing, and causal 2-hop topology convergence into Git-versioned `Project`, `Topic`, `STRATEGY.md`, and `RECON.md`. |
+| **Adaptive L0a–L3 Routing** | Combines `httpx` (L0a), `curl_cffi` TLS impersonation (L0b), multi-engine `SearchRouter` (L1: Tavily, Exa Keyless, AIHOT JSON API, SocialData X), Firecrawl ↔ Jina Reader failover (L2), and `Patchright` XHR sniffing (L3), dynamically ranked by `CapabilityRegistry` EMA health, coverage, cost, and latency. |
+| **Dual-Loop + Subprocess Sandbox** | Fast loop runs `fetcher.py` inside a secret-free isolated subprocess with a hard 30s timeout, memory guardrails, and persistent SQLite HTTP 304 caching. Slow loop runs `TopicEngineer`'s 7-state FSM with per-topic serial Actor locks, AST guardrails, anti-hardcoding gates, and atomic Git rollback. |
+| **V2 Identity & Transactional Outbox (A1)** | Versioned `identity_fields` scoped to `(producer, topic, source)` with non-overwriting `provisional` identities when keys are absent; atomic SQLite `snapshot_index` + `stream_outbox` commits with retryable JSONL flushing; A→B→A 3-revision chains; shared-key 2-hop reads; cursor recovery, tail half-line handling, bad-line quarantine, gap redelivery, and `event_id` conflict alarms. |
+| **Verifiable Artifacts & 4-State Semantics (A2)** | Content-addressed `ArtifactStore` enforces `access_scope` (`public` / `internal` / `restricted`), retention policies (`no_store_license` with explicit `unverifiable_reason`), and strips sensitive headers. Binds fields via JSON Pointers / text spans, separates `grounded_in="raw_artifact"` vs `"derived_payload"`, and distinguishes `present`, `explicit_false`, `not_provided`, `parse_failed`, `explicitly_cleared`, `404`, and `fetch_failed` without fabricating world deletions. |
+| **Source Governance & Targeted Backfill (A3)** | `SourceRegistry` tracks publishers, reprint chains (deduplicated so syndicated chains count as one independent source), and explicit `unknown` tiers. `argus daemon` runs per-topic Cron schedules plus a local async webhook server, while `GapGovernanceGuard` enforces dedup, cooldown, attempt caps, and cumulative budgets for `requester.kind="delta_world"`. |
+
+---
+
+## Acquisition Tiers (L0a–L3)
+
+| Tier | Execution Stack | Best Fit | Cost |
+| :--- | :--- | :--- | :--- |
+| **L0a** | `httpx` + `feedparser` + Native Markdown + Next.js RSC | Public REST APIs, RSS feeds, docs portals, static SSR | Free |
+| **L0b** | `curl_cffi` (Chrome/Safari JA3/JA4 TLS) + `BeautifulSoup` | TLS-fingerprinted sites, reverse-engineered XHR JSON APIs | Free |
+| **L1** | `SearchRouter` (Tavily / Exa Keyless / AIHOT / SocialData X) | Broad discovery, dead-URL replacement, cross-site leads | Free / Low |
+| **L2** | Firecrawl ↔ Jina Reader (adaptive `CapabilityRegistry` order) | Client-rendered SPAs, complex pages to Markdown | Low–Med |
+| **L3** | Local persistent Chrome CDP + `Patchright` XHR + human resume | Login walls, SSO cookies, CAPTCHA & cold-start XHR capture | High (on-demand) |
+
+---
+
+## Repository Structure
+
+```text
+Argus/
+├── ROADMAP.md                        # A1/A2/A3 outbound contract roadmap & acceptance checklist
+├── docs/
+│   ├── ARCHITECTURE.md               # Core engineering spec & ADRs
+│   ├── ECOSYSTEM_CONTRACTS.md        # Argus <-> World <-> Decision boundary contracts
+│   ├── assets/argus-cover.png        # Project cover concept art
+│   └── schemas/                      # V1/V2 JSON Schemas & sanitized event samples
+├── engine/                           # [Core engine — read-only to agents]
+│   └── argus/
+│       ├── contracts.py              # Pydantic v2 contracts (V1/V2, ExternalSignal, ArtifactRef, etc.)
+│       ├── cli.py                    # Unified CLI entrypoint
+│       ├── ranking.py                # Time-decayed heat, authority ranking & reprint-chain dedup
+│       ├── fast_loop/                # Runner, diff/claim/provenance, event bus, daemon, downgrade-scan, health
+│       ├── slow_loop/                # ProjectArchitect, TopicEngineer, Actor mailbox, gap governance, memory curator
+│       ├── providers/                # OpenAI-compat LLM, Tavily, Exa, Firecrawl, Jina, SocialData, AIHOT
+│       ├── routing/                  # Guarded HTTP (httpx/curl_cffi), Fake-200, SSRF, RECIPES, capability & source registries
+│       ├── sandbox/                  # AST guard, subprocess sandbox (worker/subprocess_runner), schema verifier, Git ops
+│       ├── storage/                  # SQLite WAL, outbox, recovery stream reader, artifact store, HTTP 304 cache, receipts
+│       └── eval/                     # ArgusBench dual-denominator & V2 delivery/provenance audit
+├── workspace/                        # [Git-versioned self-maintained workspace]
+│   ├── registry/                     # capabilities.yaml (EMA health) & sources.yaml (publisher/reprint/tier)
+│   ├── memory/                       # OpenClaw procedural memory (RECIPES / SOURCES / STRATEGIES / runs)
+│   ├── topics/                       # Producer specs & deterministic fetcher.py scripts
+│   ├── projects/                     # Consumer goals, subscription edges, STRATEGY.md & RECON.md
+│   └── tickets/                      # Archived slow-loop ticket receipts
+├── data/                             # [.gitignore] SQLite WAL DB, scoped raw artifacts & JSONL streams
+└── tests/                            # Unit, guardrail, and A1/A2/A3 integration test suites
+```
+
+---
+
+## Quick Start
+
+Requires **Python 3.12+** and [`uv`](https://docs.astral.sh/uv/).
 
 ```bash
-# 1. 安装依赖（含开发测试工具）
+# 1. Clone and install dependencies (including dev/test tools)
+git clone https://github.com/Deltropy/DeltaArgus.git
+cd DeltaArgus
 uv sync --extra dev
 
-# 2. 配置 .env（必填 LLM_API_KEY；TAVILY_API_KEY / FIRECRAWL_API_KEY / JINA_API_KEY / SOCIALDATA_API_KEY 按需选配）
-# 检查所有可用模型与搜索引擎连通性（含零 Key 的 Exa Keyless、AIHOT 与 Jina 兜底）
+# 2. Configure .env (LLM_API_KEY required; TAVILY / FIRECRAWL / JINA / SOCIALDATA optional)
+# Verify provider connectivity (including keyless Exa, AIHOT, and Jina fallback)
 uv run python -m argus check-providers
 
-# 3. 消费侧：输入一句宽泛目标，自动执行三阶段发散-侦察-收敛并生成 Topics & Tickets
-uv run python -m argus onboard-project "你的宽泛调研目标与个人约束"
+# 3. Consumer side: decompose a broad goal into Topics, Subscriptions & Tickets
+uv run python -m argus onboard-project "Your research goal and constraints"
 
-# 4. 生产侧：自主探测、写脚本、过门禁并原子提交
+# 4. Producer side: probe, generate fetcher.py, verify in sandbox & commit atomically
 uv run python -m argus create-topic <topic_id>
-uv run python -m argus extend-topic <topic_id> "补充过滤或富化要求"
+uv run python -m argus extend-topic <topic_id> "Refinement or enrichment instruction"
 
-# 5. 快循环：零 LLM 成本确定性增量采集（子进程沙盒 + HTTP 304 + V2 Outbox & 原件溯源）
+# 5. Fast loop: isolated subprocess sandbox + HTTP 304 + V2 outbox & artifact provenance
 uv run python -m argus run-topic <topic_id>
+uv run python -m argus run-all --auto-heal
+```
 
-# 6. 常驻调度、外部信号触发、降维巡检、工单恢复与流回放/原件核验
+### Operations & Integration CLI
+
+```bash
+# Run persistent Cron scheduler + local async signal webhook (default 127.0.0.1:8787)
 uv run python -m argus daemon --webhook-port 8787
-uv run python -m argus dispatch-signal --source delta_world --kind knowledge_gap --topic-id <topic_id> --gap-id gap_01 --query "补充缺失指标"
+
+# Dispatch an external signal (DeltaWorld knowledge gap / DeltaCassandra VoI / webhook)
+uv run python -m argus dispatch-signal \
+  --source delta_world --kind knowledge_gap \
+  --topic-id <topic_id> --gap-id gap_001 --query "Fill missing metric"
+
+# Scan active L2/L3 topics for L0a/L0b downgrade viability (respects RECIPES.md 30-day cooldown)
 uv run python -m argus downgrade-scan --dry-run
+
+# Inspect suspended human-in-the-loop tickets and resume after login/CAPTCHA resolution
 uv run python -m argus list-tickets --status suspended
-uv run python -m argus resume-ticket <ticket_id> --note "已人工完成登录/验证" --execute
+uv run python -m argus resume-ticket <ticket_id> --note "Local Chrome authenticated" --execute
+
+# Flush pending SQLite outbox, replay/recover streams, and offline-verify raw artifacts
 uv run python -m argus flush-outbox
 uv run python -m argus replay-stream <topic_id> --redeliver-gaps
 uv run python -m argus verify-artifact <topic_id> <event_id> <field_name> --scopes public,internal
 
-# 7. 运行全套质量门禁
+# Offline benchmark & full quality gates
+uv run python -m argus bench
 uv run ruff check && uv run mypy engine && uv run pytest -q
 ```
 
-详细架构决策、协议字段、SQLite 账本设计与三层边界契约请阅读 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 与 [docs/ECOSYSTEM_CONTRACTS.md](docs/ECOSYSTEM_CONTRACTS.md)。
+---
 
-## 灵感来源与致谢（Acknowledgements）
+## Documentation & Schemas
 
-DeltaArgus 的多项生产级采集与治理设计深受开源项目 **[AIHOT](https://github.com/KKKKhazix/AIHOT)**（by [KKKKhazix](https://github.com/KKKKhazix)）启发，特此致谢：
+| Resource | Description |
+| :--- | :--- |
+| [ROADMAP.md](ROADMAP.md) | Argus → World outbound contract roadmap (A1 / A2 / A3) & acceptance criteria |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Engineering architecture specification, ADRs & security guardrails |
+| [docs/ECOSYSTEM_CONTRACTS.md](docs/ECOSYSTEM_CONTRACTS.md) | Argus ↔ World ↔ Decision three-layer boundary contract memo |
+| [docs/schemas/snapshot_event.v2.schema.json](docs/schemas/snapshot_event.v2.schema.json) | V2 `SnapshotEvent` JSON Schema (backward-compatible with [V1 Schema](docs/schemas/snapshot_event.v1.schema.json)) |
+| [docs/schemas/run_receipt.v2.schema.json](docs/schemas/run_receipt.v2.schema.json) | Lightweight `RunReceiptEvent` JSON Schema |
+| [docs/schemas/samples/](docs/schemas/samples/) | Sanitized V1 & V2 event payload samples |
 
-- **Fake-200 拦截分类器与防误杀不变量**：借鉴自 AIHOT 的网页正文判定思想，区分真实长正文与 Cloudflare/Radware/SPA/登录跳转拦截页；
-- **付费回执幂等账本与预算熔断（`PaidReceiptLedger`）**：借鉴自 AIHOT 的 `receipts.ts`（`pending` / `received` / `failed` / `unknown` 状态机与崩溃不重复扣费原则）；
-- **信源 90 天自身中位节奏静默检测与首导隔离**：借鉴自 AIHOT 的 `health.ts` 与 `first-import` / 48 小时回填隔离机制；
-- **多引擎生态互补**：复刻并集成了 AIHOT 实践验证的 **Jina Reader**（L2 容灾渲染）、**SocialData**（X/Twitter 搜索、X Article 长文与分桶 5xx 风暴熔断）以及 **[AIHOT 官方只读 JSON API](https://aihot.news)**（按需补充 X、微信公众号与 AI 实验室动态）。
+---
+
+## Acknowledgements
+
+Several production acquisition and governance patterns in Argus are deeply inspired by the open-source project **[AIHOT](https://github.com/KKKKhazix/AIHOT)** (by [KKKKhazix](https://github.com/KKKKhazix)):
+
+- **Fake-200 block classifier & anti-false-positive invariants**: accurately separates real long-form articles from Cloudflare, Radware, SPA shells, and login redirects;
+- **Idempotent paid receipt ledger (`PaidReceiptLedger`)**: explicit `pending` / `received` / `failed` / `unknown` state machine preventing duplicate billing after crashes or timeouts;
+- **90-day own-rhythm silence detection & backfill isolation**: prevents initial archive floods and fixed-window false alarms;
+- **Multi-engine ecosystem integration**: Jina Reader L2 failover, SocialData X search with per-bucket 5xx storm breakers, and the [AIHOT JSON API](https://aihot.news).
