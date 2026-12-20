@@ -2,8 +2,17 @@
 
 from __future__ import annotations
 
-from argus.contracts import AtomicClaim, FieldContract, GroundedCondition, TopicConfig
+import pytest
+
+from argus.contracts import (
+    AcquisitionTier,
+    AtomicClaim,
+    FieldContract,
+    GroundedCondition,
+    TopicConfig,
+)
 from argus.fast_loop.diff import canonicalize_page_text, compute_line_diff, verify_grounded_claim
+from argus.routing.probe import run_detached_replay
 from argus.sandbox.ast_guard import validate_fetcher_ast
 from argus.sandbox.verifier import verify_records_against_topic
 
@@ -109,3 +118,50 @@ def test_schema_verifier_enforces_fill_rate_and_types() -> None:
     report = verify_records_against_topic(bad, topic)
     assert not report.passed
     assert any("url" in v for v in report.violations)
+
+
+@pytest.mark.asyncio
+async def test_detached_replay_rejects_hardcoded_fallback_records() -> None:
+    topic = TopicConfig(
+        topic_id="anti_hardcode",
+        name="Anti-Hardcode Test",
+        schedule_cron="0 * * * *",
+        min_sample_count=1,
+        required_schema=[
+            FieldContract(name="title", type="string", min_fill_rate=1.0),
+            FieldContract(name="url", type="url", min_fill_rate=1.0),
+        ],
+    )
+
+    class _FakeLiveClient:
+        async def scrape_markdown(self, url: str) -> tuple[str, AcquisitionTier]:
+            return ("# Live Title\nReal live body text.", AcquisitionTier.L2)
+
+    cheating_fetcher = """
+async def fetch(http_client):
+    md, _ = await http_client.scrape_markdown("https://example.edu.au/scholarship")
+    title = md.splitlines()[0].lstrip("# ").strip() if md.strip() else "Hardcoded Fallback"
+    return [{"title": title, "url": "https://example.edu.au/scholarship"}]
+"""
+    res_bad = await run_detached_replay(
+        fetcher_source=cheating_fetcher,
+        topic=topic,
+        http_client=_FakeLiveClient(),  # type: ignore[arg-type]
+    )
+    assert not res_bad.passed
+    assert res_bad.error and "Anti-hardcoding" in res_bad.error
+
+    honest_fetcher = """
+async def fetch(http_client):
+    md, _ = await http_client.scrape_markdown("https://example.edu.au/scholarship")
+    if not md.strip():
+        return []
+    title = md.splitlines()[0].lstrip("# ").strip()
+    return [{"title": title, "url": "https://example.edu.au/scholarship"}]
+"""
+    res_good = await run_detached_replay(
+        fetcher_source=honest_fetcher,
+        topic=topic,
+        http_client=_FakeLiveClient(),  # type: ignore[arg-type]
+    )
+    assert res_good.passed

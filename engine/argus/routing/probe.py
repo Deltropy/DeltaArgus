@@ -8,9 +8,26 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from argus.contracts import AcquisitionTier, PageBlockKind, TopicConfig
-from argus.routing.http_client import GuardedHttpClient
+from argus.routing.http_client import ConditionalCache, GuardedHttpClient, GuardedHttpResponse
 from argus.sandbox.ast_guard import validate_fetcher_ast
 from argus.sandbox.verifier import VerificationReport, verify_records_against_topic
+
+
+class _EmptySourceStubClient:
+    """Zero-network stub returning empty payloads to catch hardcoded/fabricated fallback records."""
+
+    async def get(self, url: str, **_kwargs: Any) -> GuardedHttpResponse:
+        return GuardedHttpResponse(
+            status_code=200,
+            url=url,
+            headers={},
+            body=b"",
+            not_modified=False,
+            cache=ConditionalCache(),
+        )
+
+    async def scrape_markdown(self, url: str, **_kwargs: Any) -> tuple[str, AcquisitionTier]:
+        return ("", AcquisitionTier.L2)
 
 
 @dataclass(frozen=True)
@@ -136,6 +153,28 @@ async def run_detached_replay(
                 ast_violations=[],
                 verification=last_report,
                 error="; ".join(last_report.violations),
+                sample_records=last_records,
+            )
+
+    # Anti-hardcoding grounding gate: if live sources return empty content, a real parser
+    # must either raise or return 0 records (never emit hardcoded fallback records).
+    try:
+        stub_records = await fn(_EmptySourceStubClient())
+    except Exception:  # noqa: BLE001 - failing loud on empty input is expected and desired
+        stub_records = []
+    if isinstance(stub_records, list):
+        fabricated = [r for r in stub_records if isinstance(r, dict)]
+        if fabricated:
+            return DetachedReplayResult(
+                passed=False,
+                downgrade_feasible=True,
+                ast_violations=[],
+                verification=last_report,
+                error=(
+                    f"Anti-hardcoding check failed: fetch() returned {len(fabricated)} record(s) when "
+                    "HTTP/scrape returned empty content. Never emit hardcoded fallback records; skip "
+                    "empty/failed URLs and parse every record strictly from live fetched content."
+                ),
                 sample_records=last_records,
             )
 

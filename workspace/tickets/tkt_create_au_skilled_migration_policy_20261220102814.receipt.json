@@ -1,0 +1,15 @@
+{
+  "ticket_id": "tkt_create_au_skilled_migration_policy_20261220102814",
+  "topic_id": "au_skilled_migration_policy",
+  "outcome": "READY",
+  "new_version": "v0.2",
+  "active_tier": "L2",
+  "metrics": {
+    "steps_used": 6,
+    "cost_usd": 0.00929,
+    "sample_count": 7,
+    "required_fill_rate": 1.0
+  },
+  "git_commit": "2694ef5",
+  "human_action_required": null
+}
