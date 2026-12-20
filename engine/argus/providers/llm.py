@@ -66,7 +66,7 @@ class OpenAICompatLLM:
         model: str,
         ledger: PaidReceiptLedger | None = None,
         service_name: str = "deepseek",
-        timeout_sec: float = 60.0,
+        timeout_sec: float = 120.0,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
@@ -84,7 +84,7 @@ class OpenAICompatLLM:
         system: str,
         user: str,
         temperature: float = 0.1,
-        max_tokens: int = 4096,
+        max_tokens: int = 8192,
         subject: str | None = None,
         attempt_tag: str = "0",
     ) -> ChatCompletionResult:
@@ -126,9 +126,9 @@ class OpenAICompatLLM:
             choice = data["choices"][0]
             content = str(choice["message"].get("content") or "")
             finish_reason = str(choice.get("finish_reason") or "")
-            if not content.strip() and finish_reason == "length":
+            if finish_reason == "length":
                 raise ProviderRejectedError(
-                    f"{self._service_name} exhausted max_tokens={max_tokens} during reasoning before emitting content",
+                    f"{self._service_name} hit max_tokens={max_tokens} (finish_reason=length; output truncated)",
                     status_code=200,
                     retryable=True,
                 )

@@ -174,6 +174,51 @@ class TopicEngineer:
                 else:
                     p.write_text(content, encoding="utf-8")
 
+        try:
+            return await self._run_fsm(
+                ticket=ticket,
+                topic=topic,
+                topic_yaml_path=topic_yaml_path,
+                fetcher_path=fetcher_path,
+                recipes_path=recipes_path,
+                backups=backups,
+                rollback_all=rollback_all,
+                checkpoint=checkpoint,
+            )
+        except Exception as exc:  # noqa: BLE001 - FSM boundary: never leak uncaught errors or lock Actor
+            rollback_all()
+            _append_run_log(
+                self._workspace_root,
+                f"FAIL ticket={ticket.ticket_id} topic={ticket.topic_id} reason=unhandled:{str(exc)[:240]}",
+            )
+            return (
+                TicketReceipt(
+                    ticket_id=ticket.ticket_id,
+                    topic_id=ticket.topic_id,
+                    outcome=TicketOutcome.FAILED,
+                    active_tier=topic.active_tier,
+                    metrics=TicketMetrics(
+                        steps_used=int(checkpoint.get("steps_used", 0)) if checkpoint else 0,
+                        cost_usd=float(checkpoint.get("cost_usd", 0.0)) if checkpoint else 0.0,
+                        sample_count=0,
+                        required_fill_rate=0.0,
+                    ),
+                ),
+                None,
+            )
+
+    async def _run_fsm(
+        self,
+        *,
+        ticket: TicketEnvelope,
+        topic: TopicConfig,
+        topic_yaml_path: Path,
+        fetcher_path: Path,
+        recipes_path: Path,
+        backups: dict[Path, str | None],
+        rollback_all: Any,
+        checkpoint: dict[str, Any] | None,
+    ) -> tuple[TicketReceipt, dict[str, Any] | None]:
         steps_used = int(checkpoint.get("steps_used", 0)) if checkpoint else 0
         cost_usd = float(checkpoint.get("cost_usd", 0.0)) if checkpoint else 0.0
         patch_retries = int(checkpoint.get("patch_retries", 0)) if checkpoint else 0

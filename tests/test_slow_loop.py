@@ -346,3 +346,23 @@ async def test_detached_replay_403_marks_downgrade_blocked_and_cooldown(tmp_path
     assert not (repo / "workspace/topics/de_daad_masters/fetcher.py").exists()
     recipes = (repo / "workspace/memory/RECIPES.md").read_text("utf-8")
     assert "`www2.daad.de` | `L3` | `false`" in recipes
+
+
+async def test_topic_engineer_catches_provider_exception_and_unlocks_actor(tmp_path: Path) -> None:
+    repo = _init_temp_git_workspace(tmp_path)
+    prober = _FakeProber([ProbeOutcome(status="ok", tier_used=AcquisitionTier.L0A)])
+
+    class _ExplodingPatcher:
+        async def generate_patch(self, **_: Any) -> PatchProposal:
+            raise RuntimeError("simulated provider 503 outage")
+
+    engineer = TopicEngineer(
+        repo_root=repo,
+        prober=prober,
+        patcher=_ExplodingPatcher(),
+        http_client=_mock_daad_client(),
+    )
+    receipt, cp = await engineer.execute_ticket(_make_ticket("tkt_err_01"))
+    assert receipt.outcome == TicketOutcome.FAILED
+    assert cp is None
+    assert _git_status_for(repo, "workspace/topics/de_daad_masters") == ""
