@@ -1,0 +1,15 @@
+{
+  "ticket_id": "tkt_create_de_arbeitnow_jobs_20261220084229",
+  "topic_id": "de_arbeitnow_jobs",
+  "outcome": "READY",
+  "new_version": "v0.2",
+  "active_tier": "L0a",
+  "metrics": {
+    "steps_used": 8,
+    "cost_usd": 0.006985,
+    "sample_count": 30,
+    "required_fill_rate": 1.0
+  },
+  "git_commit": "bc071f6",
+  "human_action_required": null
+}

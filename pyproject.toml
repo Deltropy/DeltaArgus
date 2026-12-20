@@ -49,6 +49,9 @@ line-length = 100
 target-version = "py312"
 src = ["engine", "tests"]
 
+[tool.ruff.lint.per-file-ignores]
+"workspace/topics/*/fetcher.py" = ["BLE001", "UP017", "SIM", "TRY", "PIE"]
+
 [tool.mypy]
 python_version = "3.12"
 mypy_path = "engine"
