@@ -1,0 +1,112 @@
+topic_id: arc_pi_hdr_enrichment
+name: ARC PI → HDR 招生页/个人页核验（Hop 2 实体富化）
+version: v0.1
+status: draft
+role: entity_enrichment
+active_tier: L2
+downgrade_feasible: null
+schedule_cron: 0 5 * * 2
+upstream_topic_id: arc_grants_registry
+join_keys:
+- grantee_institution
+- investigators
+scope:
+  region: AU
+  languages:
+  - en
+  source_domain: www.utas.edu.au
+  seed_url: https://www.utas.edu.au/research/degrees/available-projects?id=12201
+  search_queries:
+  - site:*.edu.au "available projects" research degrees PhD international scholarship
+    stipend
+  - site:*.edu.au "HDR scholarship" international "tuition fee" deadline 2026 round
+  - site:*.edu.au "PhD position" "fully funded" ARC project computer science international
+  - site:csiro.au Data61 PhD scholarship program international
+  candidate_urls:
+  - https://www.utas.edu.au/research/degrees/available-projects?id=12201
+  - https://www.utas.edu.au/research/degrees/available-projects?id=12103
+  - https://www.utas.edu.au/research/degrees/available-projects?id=12427
+  - https://www.utas.edu.au/research/degrees/available-projects?id=12287
+  taxonomy_codes:
+  - PhD
+  - Master by Research
+  - HDR
+  - RTP
+  - '4602'
+  - '4604'
+  - '4608'
+  - '4611'
+entrypoint: null
+min_sample_count: 3
+required_schema:
+- name: project_title
+  type: string
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: institution
+  type: string
+  required: true
+  min_fill_rate: 1.0
+  pattern: null
+- name: primary_supervisor
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: campus_location
+  type: string
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+- name: campus_postcode
+  type: string
+  required: true
+  min_fill_rate: 0.8
+  pattern: null
+- name: is_designated_regional
+  type: boolean
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: student_type
+  type: string
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+- name: scholarship_stipend_aud_pa
+  type: number
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: closing_date
+  type: date
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: topic_closely_related_to_2613
+  type: boolean
+  required: true
+  min_fill_rate: 0.8
+  pattern: null
+- name: url
+  type: url
+  required: true
+  min_fill_rate: 1.0
+  pattern: null
+- name: summary
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+disqualifiers:
+- student_type 仅 Domestic（国际生不可申请）
+- scholarship_stipend_aud_pa < 34315（低于当前可验证基准线，无法覆盖生活费）
+- campus_postcode 不在当期 Designated Regional Area 清单内且非目标州提名通道覆盖区
+- 课题为纯理论/数学/形式化方法（closely related 判定风险）
+- closing_date 已过期或状态为 Closed Under Assessment
+- 涉及 Critical Technologies List 敏感方向且未标注 international 可参与
+regression_guards:
+- 必须保留 upstream grant_id 外键以支持回溯到 ARC 经费记录
+- stipend 金额须保留原始货币与周期（pa vs per fortnight），不得静默换算
+- campus_postcode 须与偏远地区清单版本号一同存储，便于政策变更后重算

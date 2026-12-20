@@ -1,0 +1,111 @@
+topic_id: skillselect_state_nomination_monitor
+name: SkillSelect 邀请轮次 + 州提名配额 + 偏远地区邮编清单监控
+version: v0.1
+status: draft
+role: policy_monitor
+active_tier: L2
+downgrade_feasible: null
+schedule_cron: 0 7 * * 4
+upstream_topic_id: null
+join_keys: []
+scope:
+  region: AU
+  languages:
+  - en
+  source_domain: immi.homeaffairs.gov.au
+  seed_url: https://immi.homeaffairs.gov.au/visas/working-in-australia/skillselect/rounds
+  search_queries:
+  - site:immi.homeaffairs.gov.au SkillSelect invitation rounds 2025 2026 points score
+    occupation
+  - site:immi.homeaffairs.gov.au visa 190 state or territory nomination allocation
+    2025-26
+  - site:homeaffairs.gov.au designated regional areas postcode list current revision
+  - site:homeaffairs.gov.au Core Skills Occupation List CSOL 2025 2613
+  - site:act.gov.au 190 nomination Doctorate stream eligibility criteria
+  - site:liveinmelbourne.vic.gov.au 190 registration of interest PhD high value
+  candidate_urls:
+  - https://immi.homeaffairs.gov.au/visas/working-in-australia/skillselect/rounds
+  - https://immi.homeaffairs.gov.au/visas/getting-a-visa/visa-listing/skilled-regional-provisional-489/points-table
+  - https://immi.homeaffairs.gov.au/supporting/Pages/Work/491-points-table.aspx
+  - https://www.homeaffairs.gov.au/foi/files/2025/fa-251000198-document-released.PDF
+  - https://www.homeaffairs.gov.au/foi/files/2023/fa-221101050-document-released.PDF
+  - https://www.homeaffairs.gov.au/foi/files/2025/fa-251100658-document-released.PDF
+  taxonomy_codes:
+  - '189'
+  - '190'
+  - '491'
+  - '485'
+  - '191'
+  - '858'
+  - '261312'
+  - '261313'
+  - '261111'
+  - '261112'
+  - '261399'
+  - CSOL
+entrypoint: null
+min_sample_count: 2
+required_schema:
+- name: title
+  type: string
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: visa_subclass
+  type: string
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+- name: state_or_territory
+  type: string
+  required: false
+  min_fill_rate: 0.7
+  pattern: null
+- name: occupation_code_anzsco
+  type: string
+  required: false
+  min_fill_rate: 0.7
+  pattern: null
+- name: min_points_invited
+  type: integer
+  required: false
+  min_fill_rate: 0.6
+  pattern: null
+- name: quota_allocation
+  type: integer
+  required: false
+  min_fill_rate: 0.6
+  pattern: null
+- name: quota_used
+  type: integer
+  required: false
+  min_fill_rate: 0.5
+  pattern: null
+- name: regional_postcode_list_version
+  type: string
+  required: false
+  min_fill_rate: 0.6
+  pattern: null
+- name: effective_date
+  type: date
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: url
+  type: url
+  required: true
+  min_fill_rate: 1.0
+  pattern: null
+- name: summary
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+disqualifiers:
+- effective_date 早于当前 program year（过期配额/轮次数据）
+- occupation_code 不在 2613 系列且非博士定向通道覆盖职业
+- 州提名通道明确要求 job offer 且无博士豁免条款（与低预算无本地工作经验冲突）
+regression_guards:
+- 偏远地区邮编清单须带版本号与生效日期，任何修订必须触发 material_diff 告警
+- SkillSelect 轮次数据须保留轮次日期与职业代码粒度，不得聚合为年度均值
+- 州提名配额须区分 allocation 与 used，保留原始披露口径

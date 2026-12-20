@@ -1,0 +1,115 @@
+topic_id: arc_grants_registry
+name: ARC 经费台账（Grants Data Portal API — DP/LP/DE/FL/IC）
+version: v0.1
+status: draft
+role: upstream_registry
+active_tier: L0a
+downgrade_feasible: null
+schedule_cron: 0 4 * * 1
+upstream_topic_id: null
+join_keys: []
+scope:
+  region: AU
+  languages:
+  - en
+  source_domain: dataportal.arc.gov.au
+  seed_url: https://dataportal.arc.gov.au/RGS/API/grants
+  search_queries:
+  - site:dataportal.arc.gov.au grants API scheme-code DP LP DE FL IC 2024 2025
+  - site:dataportal.arc.gov.au "Industrial Transformation Training Centre" artificial
+    intelligence cyber security
+  - site:dataportal.arc.gov.au field-of-research 08 Information and Computing Sciences
+    funded projects
+  - site:grants.gov.au Discovery Projects Grant Guidelines 2024 edition
+  candidate_urls:
+  - https://www.grants.gov.au/Fo/Show?FoUuid=7a87a152-2f9f-4750-b4b0-4e89b57eab9f
+  - https://dataportal.arc.gov.au/EI/API/impact-studies
+  - https://dataportal.arc.gov.au/NCGP/Web/Grant/Grant/IC210100021
+  - https://dataportal.arc.gov.au/NCGP/Web/Grant/Grant/IC250100025
+  - https://dataportal.arc.gov.au/RGS/API/grants
+  - https://dataportal.arc.gov.au/RGS/API/grants?investigator=Falk%2C+Catherine&from=2000&to=2004
+  taxonomy_codes:
+  - DP
+  - LP
+  - DE
+  - FL
+  - IC
+  - 08
+  - '4602'
+  - '4604'
+  - '4606'
+  - '4608'
+  - '4611'
+  api_endpoint: https://dataportal.arc.gov.au/RGS/API/grants
+entrypoint: null
+min_sample_count: 5
+required_schema:
+- name: grant_id
+  type: string
+  required: true
+  min_fill_rate: 1.0
+  pattern: null
+- name: scheme_code
+  type: string
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: grantee_institution
+  type: string
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: investigators
+  type: array
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+- name: field_of_research_codes
+  type: array
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: funding_commencement_year
+  type: integer
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: funding_amount_aud
+  type: number
+  required: false
+  min_fill_rate: 0.7
+  pattern: null
+- name: project_title
+  type: string
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: url
+  type: url
+  required: true
+  min_fill_rate: 1.0
+  pattern: null
+- name: summary
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: is_go8_institution
+  type: boolean
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: is_regional_institution
+  type: boolean
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+disqualifiers:
+- funding_commencement_year < 2024（经费已过期，无在招 PhD 能力）
+- scheme_code 不在 DP/LP/DE/FL/IC 白名单内（如纯设备/基础设施 grant 不直接列支 PhD stipend）
+- grantee 为 Go8 且校区在 Sydney/Melbourne 核心城区（拥挤赛道，非对称优势为零）
+- field_of_research 完全落在纯理论/数学（无 08/46 应用码），closely related 风险高
+regression_guards:
+- 必须保留 API 原始返回的 scheme-information.scheme-code 与 funding-commencement-year 字段，不得归一化丢失
+- FoR 码须同时保留两位码（08）与四位码（4602 等），不得只存一种
+- investigator 姓名格式须保留 'Last, First' 原始格式以支持 Hop 2 join

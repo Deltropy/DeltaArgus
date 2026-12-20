@@ -1,0 +1,91 @@
+topic_id: acs_anzsco_policy_monitor
+name: ACS 技能评估规则 + ANZSCO 2613 分类修订监控
+version: v0.1
+status: draft
+role: policy_monitor
+active_tier: L2
+downgrade_feasible: null
+schedule_cron: 0 8 * * 5
+upstream_topic_id: null
+join_keys: []
+scope:
+  region: AU
+  languages:
+  - en
+  source_domain: www.abs.gov.au
+  seed_url: https://www.abs.gov.au/ausstats/abs@.nsf/0/45412341F40A4422CA2575DF002DA6D2?opendocument=
+  search_queries:
+  - site:acs.org.au skills assessment criteria 261312 261313 ANZSCO
+  - site:acs.org.au "Post Australian Study" pathway requirements work experience professional
+    year
+  - site:acs.org.au skills assessment "closely related" qualification assessment guideline
+  - site:abs.gov.au ANZSCO comprehensive review 2025 2026 ICT occupations proposed
+    changes
+  - site:homeaffairs.gov.au "closely related" skilled occupation qualification assessment
+    policy
+  candidate_urls:
+  - https://www.abs.gov.au/ausstats/abs@.nsf/0/45412341F40A4422CA2575DF002DA6D2?opendocument=
+  - https://www.abs.gov.au/statistics/classifications/anzsco-australian-and-new-zealand-standard-classification-occupations/2021/browse-classification/2/26/263/2631
+  - https://consult.abs.gov.au/standards-and-classifications/anzsco-comprehensive-review-round-1/results/computersystemdesignandrelatedservices-preliminaryproposedchanges.pdf
+  - https://www.acs.org.au/msa/assessment-pathway/post-australian-study.html
+  - https://www.acs.org.au/msa/assessment-pathway.html
+  - https://www.abs.gov.au/ausstats/abs@.nsf/Product+Lookup/1220.0~2006~Chapter~UNIT+GROUP+2613+Software+and+Applications+Programmers
+  taxonomy_codes:
+  - '261312'
+  - '261313'
+  - '261111'
+  - '261112'
+  - '261399'
+  - '262117'
+  - '262118'
+  - Post Australian Study
+  - Professional Year
+entrypoint: null
+min_sample_count: 3
+required_schema:
+- name: title
+  type: string
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: occupation_code_anzsco
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: assessment_pathway
+  type: string
+  required: false
+  min_fill_rate: 0.7
+  pattern: null
+- name: work_experience_requirement_months
+  type: integer
+  required: false
+  min_fill_rate: 0.6
+  pattern: null
+- name: closely_related_rule_text
+  type: string
+  required: false
+  min_fill_rate: 0.7
+  pattern: null
+- name: effective_date
+  type: date
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: url
+  type: url
+  required: true
+  min_fill_rate: 1.0
+  pattern: null
+- name: summary
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+disqualifiers:
+- 内容为营销/培训广告而非官方评估规则（非 acs.org.au / abs.gov.au / homeaffairs.gov.au 域名）
+- effective_date 早于当前评估年度且无后续修订记录
+regression_guards:
+- ANZSCO review 提案（如 262117/262118 新码）须标记为 proposed 而非 enacted，不得混入现行规则
+- closely related 判定规则文本须原文保留，不得摘要改写

@@ -1,0 +1,85 @@
+topic_id: rtp_allocation_registry
+name: RTP / Research Block Grants 名额分配台账（Department of Education）
+version: v0.1
+status: draft
+role: upstream_registry
+active_tier: L0b
+downgrade_feasible: null
+schedule_cron: 0 6 * * 3
+upstream_topic_id: null
+join_keys: []
+scope:
+  region: AU
+  languages:
+  - en
+  source_domain: www.education.gov.au
+  seed_url: https://www.education.gov.au/research-block-grants/calculating-research-block-grants
+  search_queries:
+  - site:education.gov.au Research Training Program allocation by higher education
+    provider 2024 2026
+  - site:education.gov.au Research Block Grants allocations table 2025
+  - site:education.gov.au RTP international students scholarship stipend rate annual
+  - site:education.gov.au Higher Education Research Data Collection HDR completion
+    Australia
+  candidate_urls:
+  - https://www.education.gov.au/research-block-grants/calculating-research-block-grants
+  - https://www.education.gov.au/download/10396/calculation-research-training-program-allocations/43271/document/pdf
+  - https://www.education.gov.au/download/3599/2017-higher-education-research-data-collection-specifications/18452/document/pdf
+  - https://www.education.gov.au/resources/research-block-grants
+  - https://www.education.gov.au/research-block-grants
+  - https://www.education.gov.au/download/18822/2025-research-block-grant-allocations/39960/document/pdf
+  taxonomy_codes:
+  - RTP
+  - RSP
+  - HERDC
+  - HDR
+  - 2024-2026 grant years
+entrypoint: null
+min_sample_count: 3
+required_schema:
+- name: provider_name
+  type: string
+  required: true
+  min_fill_rate: 1.0
+  pattern: null
+- name: grant_year
+  type: string
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: rtp_allocation_aud
+  type: number
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: hdr_completion_weight
+  type: number
+  required: false
+  min_fill_rate: 0.7
+  pattern: null
+- name: competitive_grant_income_share
+  type: number
+  required: false
+  min_fill_rate: 0.7
+  pattern: null
+- name: international_rtp_places_disclosed
+  type: integer
+  required: false
+  min_fill_rate: 0.5
+  pattern: null
+- name: url
+  type: url
+  required: true
+  min_fill_rate: 1.0
+  pattern: null
+- name: summary
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+disqualifiers:
+- grant_year 不在当前 2024-2026 周期内（历史数据仅作趋势参考，不作决策依据）
+- provider 非 eligible Higher Education Provider（无 RTP 资格）
+regression_guards:
+- 分配公式权重（competitive grant income 25% / engagement income 25% / weighted HDR completions）须随记录存储，便于重算
+- provider_name 须与 ARC grantee_institution 名称可对齐（保留官方全称）

@@ -1,0 +1,22 @@
+project_id: au_phd_pr_lowcost_cs
+name: 澳洲低成本 CS 博士→PR 逆向选校与经费反查架构
+goal: 以大陆双非本科 + CS 顶会一作为资产，通过 ARC 经费台账反查在研 PI、RTP 名额分配、偏远地区校区与州级博士提名通道，锁定『全奖免学费 +
+  生活费覆盖 + 毕业后可落地 PR』的最低成本澳洲博士路径，并建立对 ACS 职业评估、485/190/491/191 规则与偏远地区邮编清单的持续政策监控。
+constraints:
+  budget: 必须全奖（tuition waiver + stipend + OSHC），自费上限接近 0
+  degree: PhD / HDR（研究型博士），非 coursework
+  target_outcome: 博士毕业后走 190/491 州提名或 189，最终 PR；年龄须在获邀时 <45
+  applicant_profile: 大陆双非本科（学校声誉零加成）+ CS 顶会一作
+  geography_preference: 优先指定偏远地区校区（+5 分、491 资格、竞争低）
+  hard_redlines:
+  - 博士课题须与提名 ANZSCO 2613 系列 closely related
+  - ACS Post Australian Study 路径需 12 个月相关工作或 PY
+  - 485 一生一次、毕业后 6 个月内申请、须 CRICOS 注册且 2 学年在澳
+  - CSC 回国服务期与 PR 目标冲突，须排除
+owner_tags:
+- australia
+- phd
+- pr_migration
+- computer_science
+- arc_funding
+- regional

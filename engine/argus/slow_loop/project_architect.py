@@ -482,6 +482,9 @@ def _clean_include_domains(preferred_domains: list[str]) -> list[str]:
     return cleaned
 
 
+_API_SIGNAL_TOKENS = ("/api/", "dataportal.", "api.")
+
+
 def _score_hit_authority(
     hit: SearchHit,
     preferred_domains: list[str],
@@ -491,12 +494,18 @@ def _score_hit_authority(
     parsed = urlsplit(hit.url)
     host = (parsed.hostname or "").lower()
     path = parsed.path.lower()
+    full = f"{host}{path}"
     pref_match = 1 if any(host.endswith(d.lower().lstrip("*.")) or d.lower().lstrip("*.") in host for d in preferred_domains) else 0
     # Strongly prefer live HTML/API portals over stale FOI PDF dumps or binary documents.
     is_stale_or_pdf = path.endswith(".pdf") or "/foi/" in path or "/files/2020/" in path or "/files/2021/" in path
     page_quality = 0 if is_stale_or_pdf else 1
-    portal_match = 1 if (prefer_portals and any(tok in host or tok in path for tok in _PORTAL_SIGNAL_TOKENS)) else 0
-    return (pref_match, page_quality, portal_match, hit.score)
+    portal_rank = 0
+    if prefer_portals:
+        if any(tok in full for tok in _API_SIGNAL_TOKENS):
+            portal_rank = 2
+        elif any(tok in host or tok in path for tok in _PORTAL_SIGNAL_TOKENS):
+            portal_rank = 1
+    return (pref_match, page_quality, portal_rank, hit.score)
 
 
 class ProjectArchitect:

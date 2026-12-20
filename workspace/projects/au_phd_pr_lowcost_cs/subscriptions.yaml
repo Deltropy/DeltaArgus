@@ -1,0 +1,101 @@
+project_id: au_phd_pr_lowcost_cs
+edges:
+- topic_id: arc_grants_registry
+  weight: 3.0
+  filter_expr:
+    keywords:
+    - Discovery Project
+    - Linkage
+    - DECRA
+    - Laureate
+    - Training Centre
+    - Information and Computing Sciences
+    - Artificial Intelligence
+    - Cyber Security
+    - Machine Learning
+    exclude_keywords:
+    - equipment only
+    - infrastructure only
+    - closed
+  trigger_on:
+  - new_item
+  - material_diff
+  cooldown_minutes: 720
+- topic_id: arc_pi_hdr_enrichment
+  weight: 3.5
+  filter_expr:
+    keywords:
+    - PhD
+    - International
+    - Scholarship
+    - stipend
+    - Hobart
+    - Launceston
+    - Darwin
+    - Adelaide
+    - Wollongong
+    - Newcastle
+    - Regional
+    exclude_keywords:
+    - Domestic only
+    - Closed Under Assessment
+    - coursework
+  trigger_on:
+  - new_item
+  - material_diff
+  - threshold_crossed
+  cooldown_minutes: 360
+- topic_id: rtp_allocation_registry
+  weight: 2.0
+  filter_expr:
+    keywords:
+    - Research Training Program
+    - RTP
+    - allocation
+    - HDR
+    - international
+    exclude_keywords:
+    - '2017'
+    - historical
+  trigger_on:
+  - material_diff
+  - policy_change
+  cooldown_minutes: 1440
+- topic_id: skillselect_state_nomination_monitor
+  weight: 3.0
+  filter_expr:
+    keywords:
+    - '190'
+    - '491'
+    - '189'
+    - Doctorate
+    - PhD
+    - regional postcode
+    - nomination allocation
+    - '2613'
+    exclude_keywords:
+    - '188'
+    - business innovation
+    - 489 legacy
+  trigger_on:
+  - policy_change
+  - material_diff
+  - threshold_crossed
+  cooldown_minutes: 720
+- topic_id: acs_anzsco_policy_monitor
+  weight: 2.5
+  filter_expr:
+    keywords:
+    - '261312'
+    - '261313'
+    - Post Australian Study
+    - closely related
+    - ANZSCO review
+    - Professional Year
+    exclude_keywords:
+    - training course advertisement
+    - migration agent
+  trigger_on:
+  - policy_change
+  - material_diff
+  cooldown_minutes: 1440
