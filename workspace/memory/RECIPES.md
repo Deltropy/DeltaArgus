@@ -10,5 +10,5 @@
 | `www.flinders.edu.au` | `L2` | `n/a` | LLM-generated L2 fetcher via deepseek-flash (attempt 1) | - | `2026-12-20` |
 | `dataportal.arc.gov.au` | `L0a` | `true` | LLM-generated L0a fetcher via deepseek-flash (attempt 1) | - | `2026-12-20` |
 | `www.utas.edu.au` | `L2` | `n/a` | LLM-generated L2 fetcher via deepseek-flash (attempt 1) | - | `2026-12-20` |
-| `www.ecfr.gov` | `L0b` | `true` | LLM-generated L0b fetcher via deepseek-flash (attempt 1) | - | `2026-12-20` |
+| `www.ecfr.gov` | `L0b` | `true` | LLM-generated L0b fetcher via deepseek-flash (attempt 2) | - | `2026-12-20` |
 | `clinicaltrials.gov` | `L0a` | `true` | LLM-generated L0a fetcher via deepseek-flash (attempt 1) | - | `2026-12-20` |

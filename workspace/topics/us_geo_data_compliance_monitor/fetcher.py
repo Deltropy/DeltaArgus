@@ -4,359 +4,383 @@ import datetime
 import json
 import re
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
-HEADERS = {
-    "User-Agent": "Mozilla/5.0 (compatible; DeltaArgusPolicyMonitor/1.0)",
-    "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
-    "Accept-Language": "en-US,en;q=0.9,zh-CN;q=0.8",
-}
+BASE = "https://www.ecfr.gov"
 
 CANDIDATE_URLS = [
     "https://www.ecfr.gov/on/2025-04-08/title-28/chapter-I/part-202/subpart-D",
-    "https://www.hhs.gov/hipaa/for-professionals/faq/do-the-hipaa-rules-allow-a-covered-entity-or-business-associate-to-use-a-csp-that-stores-ephi-on-servers-outside-of-the-united-states/index.html",
-    "https://www.ecfr.gov/api/renderer/v1/content/enhanced/current/title-28?part=202&section=202.401",
-    "https://drafting.ecfr.gov/current/title-28/chapter-I/part-202/subpart-C?toc=1",
-    "https://drafting.ecfr.gov/on/2025-04-08/title-28/chapter-I/part-202/subpart-C",
+    "https://www.ecfr.gov/on/2025-04-08/title-28/chapter-I/part-202/subpart-C",
+    "https://www.ecfr.gov/on/2025-04-08/title-28/chapter-I/part-202/subpart-B",
+    "https://www.ecfr.gov/on/2025-04-08/title-28/chapter-I/part-202/subpart-A",
+    "https://www.ecfr.gov/current/title-28/chapter-I/part-202",
+    "https://www.ecfr.gov/current/title-21/chapter-I/subchapter-H/part-807/subpart-B/section-807.40",
+    "https://www.ecfr.gov/current/title-21/chapter-I/subchapter-H/part-807",
+    "https://www.ecfr.gov/current/title-45/subtitle-A/subchapter-C/part-164",
 ]
+
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (compatible; DeltaArgusPolicyMonitor/1.0)",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9,zh-CN;q=0.8",
+}
 
 MONTHS = {
     "january": 1, "february": 2, "march": 3, "april": 4, "may": 5, "june": 6,
-    "july": 7, "august": 8, "september": 9, "october": 10, "november": 11, "december": 12,
-    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "jun": 6, "jul": 7, "aug": 8,
-    "sep": 9, "sept": 9, "oct": 10, "nov": 11, "dec": 12,
+    "july": 7, "august": 8, "september": 9, "october": 10, "november": 11,
+    "december": 12, "jan": 1, "feb": 2, "mar": 3, "apr": 4, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "sept": 9, "oct": 10, "nov": 11, "dec": 12,
 }
 
-MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
-WS_RE = re.compile(r"\s+")
-SECTION_RE = re.compile(r"§\s*(\d+\.\d+(?:-\d+)?)")
-DATE_ISO_RE = re.compile(r"\b(20\d{2})-(\d{2})-(\d{2})\b")
-DATE_MDY_RE = re.compile(
-    r"\b(January|February|March|April|May|June|July|August|September|October|November|December|"
-    r"Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.?\s+(\d{1,2}),?\s+(20\d{2})\b",
-    re.IGNORECASE,
-)
-DATE_DMY_RE = re.compile(
-    r"\b(\d{1,2})\s+(January|February|March|April|May|June|July|August|September|October|November|December|"
-    r"Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.?\s+(20\d{2})\b",
-    re.IGNORECASE,
-)
-EFFECTIVE_RE = re.compile(
-    r"(?:effective(?:\s+date)?|effective\s+on|takes?\s+effect(?:\s+on)?|生效日期|施行日期|自)\s*[:\-]?\s*"
-    r"([A-Za-z]{3,9}\.?\s+\d{1,2},?\s+20\d{2}|\d{1,2}\s+[A-Za-z]{3,9}\.?\s+20\d{2}|20\d{2}-\d{2}-\d{2})",
-    re.IGNORECASE,
-)
+DATE_PATTERNS = [
+    re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b"),
+    re.compile(r"\b([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})\b"),
+    re.compile(r"\b(\d{1,2})\s+([A-Za-z]{3,9})\.?,?\s+(\d{4})\b"),
+]
+
+SECTION_RE = re.compile(r"§\s*([0-9]+\.[0-9]+[a-z]?)")
+PART_RE = re.compile(r"\b(\d+)\s*CFR\s*(?:Part\s*)?(\d+)\b", re.I)
+STATUTE_RE = re.compile(r"\b(?:section|sec\.?)\s*(524B|807\.40)\b", re.I)
 
 
-def _clean(text: str) -> str:
-    if not text:
+def _clean_text(value: str) -> str:
+    if not value:
         return ""
-    text = MD_LINK_RE.sub(lambda m: m.group(1), text)
-    text = text.replace("\u00a0", " ")
-    return WS_RE.sub(" ", text).strip()
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", value)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"\s+", " ", text)
+    return text.strip()
 
 
 def _valid_url(url: str) -> bool:
     try:
-        p = urlparse(url)
-        return p.scheme in ("http", "https") and bool(p.netloc)
+        parsed = urlparse(url)
+        return parsed.scheme in ("http", "https") and bool(parsed.netloc)
     except Exception:
         return False
 
 
-def _parse_date_token(token: str) -> str | None:
-    if not token:
-        return None
-    m = DATE_ISO_RE.search(token)
-    if m:
-        try:
-            return datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3))).isoformat()
-        except ValueError:
-            return None
-    m = DATE_MDY_RE.search(token)
-    if m:
-        mon = MONTHS.get(m.group(1).lower().rstrip("."))
-        if mon:
-            try:
-                return datetime.date(int(m.group(3)), mon, int(m.group(2))).isoformat()
-            except ValueError:
-                return None
-    m = DATE_DMY_RE.search(token)
-    if m:
-        mon = MONTHS.get(m.group(2).lower().rstrip("."))
-        if mon:
-            try:
-                return datetime.date(int(m.group(3)), mon, int(m.group(1))).isoformat()
-            except ValueError:
-                return None
-    return None
-
-
-def _find_effective_date(text: str) -> str | None:
+def _parse_date(text: str) -> str:
     if not text:
-        return None
-    m = EFFECTIVE_RE.search(text)
-    if m:
-        d = _parse_date_token(m.group(1))
-        if d:
-            return d
-    for rx in (DATE_ISO_RE, DATE_MDY_RE, DATE_DMY_RE):
-        m = rx.search(text)
-        if m:
-            d = _parse_date_token(m.group(0))
-            if d:
-                return d
-    return None
-
-
-def _html_to_text(html: str) -> str:
-    if not html:
         return ""
-    soup = BeautifulSoup(html, "html.parser")
-    for tag in soup(["script", "style", "noscript", "nav", "header", "footer"]):
-        tag.decompose()
-    main = soup.find("main") or soup.find("article") or soup.body or soup
-    return _clean(main.get_text(" ", strip=True))
+    for pattern in DATE_PATTERNS:
+        match = pattern.search(text)
+        if not match:
+            continue
+        groups = match.groups()
+        try:
+            if len(groups) == 3 and groups[0].isdigit() and len(groups[0]) == 4:
+                year, month, day = int(groups[0]), int(groups[1]), int(groups[2])
+            elif groups[0].isalpha():
+                month = MONTHS.get(groups[0].lower())
+                if not month:
+                    continue
+                day, year = int(groups[1]), int(groups[2])
+            else:
+                day = int(groups[0])
+                month = MONTHS.get(groups[1].lower())
+                if not month:
+                    continue
+                year = int(groups[2])
+            datetime.date(year, month, day)
+            return f"{year:04d}-{month:02d}-{day:02d}"
+        except Exception:
+            continue
+    return ""
 
 
-def _extract_title(html: str, fallback: str) -> str:
-    if html:
-        soup = BeautifulSoup(html, "html.parser")
-        if soup.title and soup.title.string:
-            t = _clean(soup.title.string)
-            if t:
-                return t
-        h1 = soup.find("h1")
-        if h1:
-            t = _clean(h1.get_text(" ", strip=True))
-            if t:
-                return t
-    return fallback
+def _extract_effective_date(soup: BeautifulSoup, text: str, url: str) -> str:
+    for meta in soup.find_all("meta"):
+        name = (meta.get("name") or meta.get("property") or "").lower()
+        if "date" in name or "effective" in name:
+            value = meta.get("content") or ""
+            parsed = _parse_date(value)
+            if parsed:
+                return parsed
+
+    for tag in soup.find_all(["time", "span", "div", "p"]):
+        tag_text = _clean_text(tag.get_text(" ", strip=True))
+        if not tag_text:
+            continue
+        lowered = tag_text.lower()
+        if "effective" in lowered or "amended" in lowered or "published" in lowered:
+            parsed = _parse_date(tag_text)
+            if parsed:
+                return parsed
+
+    parsed = _parse_date(text)
+    if parsed:
+        return parsed
+
+    match = re.search(r"/on/(\d{4}-\d{2}-\d{2})/", url)
+    if match:
+        return match.group(1)
+    return ""
 
 
-def _rule_identifier(text: str, url: str) -> str:
-    low = (text or "").lower()
-    if "28 cfr" in low or "part 202" in low or "part-202" in url:
-        m = SECTION_RE.search(text or "")
-        if m:
-            return f"28 CFR {m.group(1)}"
-        if "subpart c" in low or "subpart-c" in url:
-            return "28 CFR Part 202 Subpart C"
-        if "subpart d" in low or "subpart-d" in url:
-            return "28 CFR Part 202 Subpart D"
-        return "28 CFR Part 202"
-    if "hipaa" in low:
-        return "HIPAA"
-    if "524b" in low:
-        return "FD&C Act 524B"
-    if "807.40" in low:
-        return "21 CFR 807.40"
-    if "human genetic" in low or "人类遗传资源" in (text or ""):
-        return "HGRAC"
-    m = SECTION_RE.search(text or "")
-    if m:
-        return f"§ {m.group(1)}"
-    return "Unspecified"
+def _extract_rule_identifier(text: str, url: str, title: str) -> str:
+    combined = f"{title} {text} {url}"
+    section = SECTION_RE.search(combined)
+    part = PART_RE.search(combined)
+    statute = STATUTE_RE.search(combined)
+
+    if part:
+        base = f"{part.group(1)} CFR Part {part.group(2)}"
+        if section:
+            return f"{base} § {section.group(1)}"
+        return base
+    if section:
+        return f"§ {section.group(1)}"
+    if statute:
+        return f"FD&C Act § {statute.group(1).upper()}"
+    if "subpart-d" in url.lower():
+        return "28 CFR Part 202 Subpart D"
+    if "subpart-c" in url.lower():
+        return "28 CFR Part 202 Subpart C"
+    if "subpart-b" in url.lower():
+        return "28 CFR Part 202 Subpart B"
+    if "subpart-a" in url.lower():
+        return "28 CFR Part 202 Subpart A"
+    return ""
 
 
-def _jurisdiction(text: str, url: str) -> str:
-    low = (text or "").lower()
-    if "gov.cn" in url or "人类遗传资源" in (text or ""):
-        return "CN"
-    if "ecfr.gov" in url or "justice.gov" in url or "fda.gov" in url or "hhs.gov" in url:
-        return "US"
-    if "united states" in low or "u.s." in low:
-        return "US"
-    return "US"
+def _extract_title(soup: BeautifulSoup, fallback: str) -> str:
+    if soup.title and soup.title.string:
+        title = _clean_text(soup.title.string)
+        title = re.sub(r"^eCFR\s*::\s*", "", title)
+        if title:
+            return title
+    for tag in soup.find_all(["h1", "h2"]):
+        title = _clean_text(tag.get_text(" ", strip=True))
+        if title:
+            return title
+    return _clean_text(fallback)
 
 
-def _transaction_class(text: str, url: str) -> str:
-    low = (text or "").lower()
-    if "subpart c" in low or "subpart-c" in url or "prohibited" in low:
-        return "prohibited"
-    if "subpart d" in low or "subpart-d" in url or "restricted" in low:
-        return "restricted"
-    if "hipaa" in low:
-        return "hipaa_ephi"
-    if "524b" in low or "cyber device" in low:
-        return "cyber_device"
-    if "807.40" in low:
-        return "foreign_manufacturer_agent"
-    if "human genetic" in low or "人类遗传资源" in (text or ""):
-        return "human_genetic_resources"
-    return "general"
+def _extract_summary(soup: BeautifulSoup, text: str) -> str:
+    for selector in ("div.section", "div.paragraph", "article", "main"):
+        node = soup.select_one(selector)
+        if node:
+            candidate = _clean_text(node.get_text(" ", strip=True))
+            if len(candidate) >= 80:
+                return candidate[:1200]
+    cleaned = _clean_text(text)
+    return cleaned[:1200]
 
 
 def _is_prohibited(text: str, url: str) -> bool:
-    low = (text or "").lower()
-    if "subpart c" in low or "subpart-c" in url:
+    lowered = f"{text} {url}".lower()
+    if "subpart-c" in lowered or "prohibited transaction" in lowered:
         return True
-    if "prohibited" in low and "restricted" not in low:
+    if "prohibited" in lowered and "transaction" in lowered:
         return True
+    if "subpart-d" in lowered or "restricted transaction" in lowered:
+        return False
     return False
+
+
+def _transaction_class(text: str, url: str) -> str:
+    lowered = f"{text} {url}".lower()
+    if "subpart-c" in lowered or "prohibited transaction" in lowered:
+        return "prohibited data transaction"
+    if "subpart-d" in lowered or "restricted transaction" in lowered:
+        return "restricted data transaction"
+    if "covered data transaction" in lowered:
+        return "covered data transaction"
+    if "data brokerage" in lowered:
+        return "data brokerage transaction"
+    if "human genomic" in lowered or "personal health data" in lowered:
+        return "sensitive personal data transaction"
+    if "cyber device" in lowered or "524b" in lowered:
+        return "cyber device premarket submission"
+    if "807.40" in lowered or "foreign manufacturer" in lowered:
+        return "foreign manufacturer registration"
+    return "regulatory compliance obligation"
 
 
 def _applies_to_cn_entity(text: str, url: str) -> bool:
-    low = (text or "").lower()
-    if "country of concern" in low or "foreign adversary" in low:
-        return True
-    if "china" in low or "chinese" in low or "中国" in (text or ""):
-        return True
-    if "gov.cn" in url:
-        return True
-    return False
+    lowered = f"{text} {url}".lower()
+    markers = (
+        "country of concern", "foreign adversary", "china", "chinese",
+        "prc", "people's republic of china", "cn entity", "human genetic resources",
+        "hgrac", "data export", "cross-border",
+    )
+    return any(marker in lowered for marker in markers)
 
 
-def _material_change(text: str, url: str) -> bool:
-    low = (text or "").lower()
-    if any(k in low for k in ("final rule", "interim final", "amendment", "new rule", "effective", "修订", "新规")):
-        return True
-    if "/on/" in url:
-        return True
-    return False
+def _material_change_flag(text: str, url: str) -> bool:
+    lowered = f"{text} {url}".lower()
+    markers = (
+        "final rule", "interim final rule", "effective date", "amended",
+        "new section", "prohibited transaction", "restricted transaction",
+        "compliance date", "guidance", "update",
+    )
+    return any(marker in lowered for marker in markers)
 
 
-def _summary(text: str, limit: int = 420) -> str:
-    t = _clean(text)
-    if not t:
-        return ""
-    if len(t) <= limit:
-        return t
-    cut = t[:limit]
-    idx = cut.rfind(". ")
-    if idx > 120:
-        return cut[: idx + 1]
-    return cut.rstrip() + "…"
+def _jurisdiction(text: str, url: str) -> str:
+    lowered = f"{text} {url}".lower()
+    if "ecfr.gov" in lowered or "cfr" in lowered or "federal register" in lowered:
+        return "United States"
+    if "fda.gov" in lowered or "hhs.gov" in lowered or "justice.gov" in lowered:
+        return "United States"
+    if "gov.cn" in lowered or "china" in lowered:
+        return "China"
+    return "United States"
 
 
-def _build_record(url: str, title: str, text: str) -> dict[str, Any] | None:
+def _build_record(url: str, title: str, summary: str, text: str, effective_date: str) -> dict[str, object] | None:
     if not _valid_url(url):
         return None
-    text = _clean(text)
-    if not text:
+    title = _clean_text(title)
+    summary = _clean_text(summary)
+    if not title or not summary:
         return None
-    title = _clean(title) or text[:120]
-    if not title:
+    rule_identifier = _extract_rule_identifier(text, url, title)
+    if not rule_identifier:
         return None
-    summary = _summary(text)
-    if not summary:
+    if not effective_date:
         return None
-    eff = _find_effective_date(text)
-    if not eff:
-        return None
-    rec = {
-        "title": title,
+    return {
+        "title": title[:300],
         "url": url,
-        "summary": summary,
-        "rule_identifier": _rule_identifier(text, url),
+        "summary": summary[:1200],
+        "rule_identifier": rule_identifier[:200],
         "jurisdiction": _jurisdiction(text, url),
-        "effective_date": eff,
+        "effective_date": effective_date,
         "transaction_class": _transaction_class(text, url),
         "is_prohibited": _is_prohibited(text, url),
         "applies_to_cn_entity": _applies_to_cn_entity(text, url),
-        "material_change_flag": _material_change(text, url),
+        "material_change_flag": _material_change_flag(text, url),
     }
-    for k, v in rec.items():
-        if isinstance(v, str) and not v.strip():
-            return None
-    return rec
 
 
-def _parse_json_records(url: str, body: str) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    try:
-        data = json.loads(body)
-    except Exception:
-        return out
-    items: list[Any] = []
-    if isinstance(data, list):
-        items = data
-    elif isinstance(data, dict):
-        for key in ("results", "items", "data", "records", "content"):
-            val = data.get(key)
-            if isinstance(val, list):
-                items = val
-                break
-        if not items:
-            items = [data]
-    for it in items:
-        if not isinstance(it, dict):
-            continue
-        t = _clean(str(it.get("title") or it.get("name") or it.get("heading") or ""))
-        s = _clean(str(it.get("summary") or it.get("description") or it.get("text") or it.get("content") or ""))
-        u = str(it.get("url") or it.get("link") or url)
-        if not _valid_url(u):
-            u = url
-        rec = _build_record(u, t, s)
-        if rec:
-            out.append(rec)
-    return out
-
-
-def _parse_html_sections(url: str, html: str) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    if not html:
-        return out
-    soup = BeautifulSoup(html, "html.parser")
-    for tag in soup(["script", "style", "noscript", "nav", "header", "footer"]):
+def _parse_html(url: str, body: str) -> list[dict[str, object]]:
+    if not body or not body.strip():
+        return []
+    soup = BeautifulSoup(body, "html.parser")
+    for tag in soup(["script", "style", "noscript", "nav", "footer", "header"]):
         tag.decompose()
-    page_title = _extract_title(html, "")
-    sections = soup.find_all(["section", "article"])
-    seen: set[str] = set()
-    for sec in sections:
-        txt = _clean(sec.get_text(" ", strip=True))
-        if len(txt) < 80:
+
+    text = _clean_text(soup.get_text(" ", strip=True))
+    if not text:
+        return []
+
+    title = _extract_title(soup, "")
+    summary = _extract_summary(soup, text)
+    effective_date = _extract_effective_date(soup, text, url)
+
+    records: list[dict[str, object]] = []
+    primary = _build_record(url, title, summary, text, effective_date)
+    if primary:
+        records.append(primary)
+
+    sections = soup.select("div.section, section, article")
+    for node in sections:
+        node_text = _clean_text(node.get_text(" ", strip=True))
+        if len(node_text) < 120:
             continue
-        h = sec.find(["h1", "h2", "h3", "h4"])
-        stitle = _clean(h.get_text(" ", strip=True)) if h else page_title
-        if not stitle:
-            stitle = page_title or txt[:120]
-        key = stitle + "|" + txt[:80]
+        heading = node.find(["h1", "h2", "h3", "h4"])
+        node_title = _clean_text(heading.get_text(" ", strip=True)) if heading else title
+        if not node_title:
+            continue
+        node_date = _extract_effective_date(soup, node_text, url) or effective_date
+        record = _build_record(url, node_title, node_text[:1200], node_text, node_date)
+        if record and record["rule_identifier"] != primary["rule_identifier"] if primary else record:
+            records.append(record)
+
+    deduped: list[dict[str, object]] = []
+    seen = set()
+    for record in records:
+        key = (record["url"], record["rule_identifier"], record["title"])
         if key in seen:
             continue
         seen.add(key)
-        rec = _build_record(url, stitle, txt)
-        if rec:
-            out.append(rec)
-    if not out:
-        txt = _html_to_text(html)
-        rec = _build_record(url, page_title, txt)
-        if rec:
-            out.append(rec)
-    return out
+        deduped.append(record)
+    return deduped
+
+
+def _parse_markdown(url: str, markdown: str) -> list[dict[str, object]]:
+    if not markdown or not markdown.strip():
+        return []
+    text = _clean_text(markdown)
+    if not text:
+        return []
+
+    title_match = re.search(r"^#\s+(.+)$", markdown, re.M)
+    title = _clean_text(title_match.group(1)) if title_match else ""
+    if not title:
+        title = text[:120]
+
+    effective_date = _parse_date(text)
+    if not effective_date:
+        match = re.search(r"/on/(\d{4}-\d{2}-\d{2})/", url)
+        if match:
+            effective_date = match.group(1)
+
+    records: list[dict[str, object]] = []
+    primary = _build_record(url, title, text[:1200], text, effective_date)
+    if primary:
+        records.append(primary)
+
+    chunks = re.split(r"\n(?=#{1,4}\s)", markdown)
+    for chunk in chunks:
+        chunk_text = _clean_text(chunk)
+        if len(chunk_text) < 120:
+            continue
+        heading_match = re.search(r"^#{1,4}\s+(.+)$", chunk, re.M)
+        chunk_title = _clean_text(heading_match.group(1)) if heading_match else title
+        chunk_date = _parse_date(chunk_text) or effective_date
+        record = _build_record(url, chunk_title, chunk_text[:1200], chunk_text, chunk_date)
+        if record:
+            records.append(record)
+
+    deduped: list[dict[str, object]] = []
+    seen = set()
+    for record in records:
+        key = (record["url"], record["rule_identifier"], record["title"])
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(record)
+    return deduped
 
 
 async def fetch(http_client) -> list[dict[str, object]]:
     results: list[dict[str, object]] = []
-    seen_urls: set[str] = set()
+    seen_urls = set()
 
     for url in CANDIDATE_URLS:
-        if not _valid_url(url):
+        if url in seen_urls:
             continue
-        body = ""
+        seen_urls.add(url)
         try:
             resp = await http_client.get(url, headers=HEADERS)
-            if resp is not None:
-                body = resp.text() or ""
+            body = resp.text()
         except Exception:
-            body = ""
+            continue
         if not body or not body.strip():
             continue
 
-        stripped = body.lstrip()
-        records: list[dict[str, Any]] = []
-        if stripped.startswith("{") or stripped.startswith("["):
-            records = _parse_json_records(url, body)
-        if not records:
-            records = _parse_html_sections(url, body)
+        parsed = _parse_html(url, body)
+        if not parsed:
+            try:
+                md, _tier = await http_client.scrape_markdown(url)
+            except Exception:
+                md = ""
+            if md and md.strip():
+                parsed = _parse_markdown(url, md)
+        results.extend(parsed)
 
-        for rec in records:
-            u = str(rec.get("url") or "")
-            if not u or u in seen_urls:
-                continue
-            seen_urls.add(u)
-            results.append(rec)
+    deduped: list[dict[str, object]] = []
+    seen = set()
+    for record in results:
+        key = (record["url"], record["rule_identifier"], record["title"])
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(record)
 
-    return results
+    return deduped

@@ -1,6 +1,6 @@
 topic_id: us_geo_data_compliance_monitor
 name: 地缘与数据合规红线监控（28 CFR Part 202 / HIPAA CSP / §524B / 21 CFR 807.40 / HGRAC）
-version: v0.2
+version: v0.3
 status: active
 role: policy_monitor
 active_tier: L0b
