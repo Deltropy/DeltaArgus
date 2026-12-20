@@ -1,6 +1,6 @@
 topic_id: arc_grants_registry
 name: ARC 经费台账（Grants Data Portal API — DP/LP/DE/FL/IC）
-version: v0.2
+version: v0.3
 status: active
 role: upstream_registry
 active_tier: L0a

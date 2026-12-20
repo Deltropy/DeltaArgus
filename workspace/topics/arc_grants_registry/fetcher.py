@@ -2,242 +2,218 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import date
 from typing import Any
-from urllib.parse import urljoin
 
-API_URL = "https://dataportal.arc.gov.au/RGS/API/grants"
-BASE = "https://dataportal.arc.gov.au"
-HEADERS = {
-    "Accept": "application/json, text/plain, */*",
-    "User-Agent": "DeltaArgus-TopicEngineer/1.0 (+https://dataportal.arc.gov.au)",
-}
-
+API_BASE = "https://dataportal.arc.gov.au/RGS/API/grants"
+FOR_CODES = ("4602", "4605", "4608", "4611")
+ALLOWED_SCHEMES = {"DP", "LP", "DE", "FL", "IC", "IH"}
 GO8 = {
+    "the university of melbourne",
     "university of melbourne",
     "australian national university",
     "the australian national university",
     "university of sydney",
     "the university of sydney",
+    "university of new south wales",
+    "the university of new south wales",
+    "unsw sydney",
     "university of queensland",
     "the university of queensland",
+    "monash university",
     "university of western australia",
     "the university of western australia",
     "university of adelaide",
     "the university of adelaide",
-    "monash university",
-    "university of new south wales",
-    "the university of new south wales",
-    "unsw sydney",
+}
+REGIONAL = {
+    "australian national university",
+    "the australian national university",
+    "university of canberra",
+    "university of western australia",
+    "the university of western australia",
+    "curtin university",
+    "deakin university",
+    "griffith university",
+    "university of tasmania",
+    "the university of tasmania",
+    "university of wollongong",
+    "flinders university",
+    "charles darwin university",
+    "university of newcastle",
+    "the university of newcastle",
+    "james cook university",
+    "university of south australia",
+    "university of adelaide",
+    "the university of adelaide",
+    "la trobe university",
+    "federation university",
+    "federation university australia",
+}
+HEADERS = {
+    "Accept": "application/json",
+    "User-Agent": "DeltaArgus-TopicEngineer/1.0",
 }
 
-REGIONAL_HINTS = (
-    "regional",
-    "rural",
-    "charles darwin",
-    "james cook",
-    "southern queensland",
-    "new england",
-    "sunshine coast",
-    "central queensland",
-    "federation",
-    "tasmania",
-    "wollongong",
-    "western sydney",
-    "deakin",
-    "griffith",
-    "flinders",
-    "la trobe",
-    "macquarie",
-    "curtin",
-    "murdoch",
-    "swinburne",
-    "rmit",
-    "university of canberra",
-    "university of newcastle",
-    "university of technology sydney",
-    "queensland university of technology",
-    "victoria university",
-    "edith cowan",
-    "james cook university",
-)
 
-SCHEME_CODES = ("DP", "LP", "DE", "FL", "IC", "IH", "FT", "LE", "CE", "SR", "AP", "AR", "GA")
+def _norm(name: str) -> str:
+    return re.sub(r"\s+", " ", (name or "").strip().lower())
 
 
 def _clean_text(value: Any) -> str:
     if value is None:
         return ""
     text = str(value)
-    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
-    text = re.sub(r"<[^>]+>", " ", text)
-    text = re.sub(r"\s+", " ", text)
-    return text.strip()
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
 
 
-def _as_list(value: Any) -> list[str]:
+def _parse_int(value: Any) -> int | None:
     if value is None:
+        return None
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value)
+    m = re.search(r"(19|20)\d{2}", str(value))
+    return int(m.group(0)) if m else None
+
+
+def _parse_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).replace(",", "").replace("$", "")
+    m = re.search(r"-?\d+(?:\.\d+)?", text)
+    return float(m.group(0)) if m else None
+
+
+def _split_investigators(raw: Any) -> list[str]:
+    if raw is None:
         return []
-    if isinstance(value, list):
-        out: list[str] = []
-        for item in value:
-            if isinstance(item, dict):
-                for key in ("name", "title", "value", "code", "label"):
-                    if item.get(key):
-                        out.append(_clean_text(item[key]))
-                        break
-            else:
-                cleaned = _clean_text(item)
-                if cleaned:
-                    out.append(cleaned)
-        return out
-    if isinstance(value, str):
-        parts = re.split(r"\s*;\s*|\s*\|\s*", value)
-        return [_clean_text(p) for p in parts if _clean_text(p)]
-    cleaned = _clean_text(value)
-    return [cleaned] if cleaned else []
-
-
-def _extract_scheme_code(attrs: dict[str, Any], grant_id: str) -> str:
-    info = attrs.get("scheme-information")
-    if isinstance(info, dict):
-        for key in ("scheme-code", "scheme_code", "code"):
-            val = _clean_text(info.get(key))
-            if val:
-                return val.upper()
-    for key in ("scheme-code", "scheme_code", "schemeCode"):
-        val = _clean_text(attrs.get(key))
-        if val:
-            return val.upper()
-    scheme_name = _clean_text(attrs.get("scheme-name") or attrs.get("scheme_name"))
-    if scheme_name:
-        low = scheme_name.lower()
-        if "discovery early career" in low:
-            return "DE"
-        if "discovery" in low:
-            return "DP"
-        if "linkage infrastructure" in low:
-            return "LE"
-        if "linkage" in low:
-            return "LP"
-        if "laureate" in low:
-            return "FL"
-        if "training centre" in low:
-            return "IC"
-        if "research hub" in low:
-            return "IH"
-    match = re.match(r"^([A-Z]{2})", grant_id or "")
-    if match:
-        return match.group(1)
-    return ""
+    if isinstance(raw, list):
+        items = raw
+    else:
+        items = re.split(r"[;|]", str(raw))
+    out: list[str] = []
+    for item in items:
+        name = _clean_text(item)
+        if name and name not in out:
+            out.append(name)
+    return out
 
 
 def _extract_for_codes(attrs: dict[str, Any]) -> list[str]:
     codes: list[str] = []
-    primary = _clean_text(attrs.get("primary-field-of-research") or attrs.get("primary_field_of_research"))
-    if primary:
-        m = re.match(r"^(\d{4})", primary)
-        if m:
-            codes.append(m.group(1))
-    for key in ("field-of-research", "field_of_research", "fields-of-research", "for-codes", "for_codes"):
-        for item in _as_list(attrs.get(key)):
-            m = re.match(r"^(\d{4})", item)
-            if m and m.group(1) not in codes:
-                codes.append(m.group(1))
-    return codes
-
-
-def _extract_year(attrs: dict[str, Any]) -> int:
-    for key in ("funding-commencement-year", "funding_commencement_year", "commencement-year", "year"):
-        val = attrs.get(key)
-        if val is not None:
-            m = re.search(r"(19|20)\d{2}", str(val))
-            if m:
-                return int(m.group(0))
-    for key in ("anticipated-end-date", "start-date", "commencement-date"):
-        val = _clean_text(attrs.get(key))
-        m = re.search(r"(19|20)\d{2}", val)
-        if m:
-            return int(m.group(0))
-    return date.today().year
-
-
-def _extract_amount(attrs: dict[str, Any]) -> float | None:
-    for key in ("grant-value", "grant_value", "funding-amount", "amount", "total-funding"):
-        val = attrs.get(key)
-        if val is None:
+    candidates: list[Any] = []
+    for key in (
+        "primary-field-of-research",
+        "field-of-research",
+        "fields-of-research",
+        "for-codes",
+        "field-of-research-codes",
+    ):
+        if key in attrs:
+            candidates.append(attrs.get(key))
+    for cand in candidates:
+        if cand is None:
             continue
-        if isinstance(val, (int, float)):
-            return float(val)
-        cleaned = re.sub(r"[^0-9.\-]", "", str(val))
-        if cleaned:
-            try:
-                return float(cleaned)
-            except ValueError:
-                continue
-    return None
+        if isinstance(cand, list):
+            for item in cand:
+                if isinstance(item, dict):
+                    code = item.get("code") or item.get("for-code") or item.get("value")
+                    if code:
+                        codes.append(str(code))
+                else:
+                    codes.extend(re.findall(r"\b\d{4}\b", str(item)))
+        elif isinstance(cand, dict):
+            code = cand.get("code") or cand.get("for-code") or cand.get("value")
+            if code:
+                codes.append(str(code))
+        else:
+            codes.extend(re.findall(r"\b\d{4}\b", str(cand)))
+    seen: list[str] = []
+    for c in codes:
+        c = c.strip()
+        if c and c not in seen:
+            seen.append(c)
+    return seen
 
 
-def _is_go8(institution: str) -> bool:
-    low = institution.lower().strip()
-    if not low:
-        return False
-    return any(low == g or low.startswith(g + " ") or g in low for g in GO8)
+def _scheme_code(attrs: dict[str, Any], grant_id: str) -> str:
+    info = attrs.get("scheme-information")
+    if isinstance(info, dict):
+        sc = info.get("scheme-code")
+        if sc:
+            return str(sc).strip().upper()
+    sc = attrs.get("scheme-code")
+    if sc:
+        return str(sc).strip().upper()
+    m = re.match(r"([A-Za-z]{2})", grant_id or "")
+    return m.group(1).upper() if m else ""
 
 
-def _is_regional(institution: str) -> bool:
-    low = institution.lower().strip()
-    if not low:
-        return False
-    return any(hint in low for hint in REGIONAL_HINTS)
-
-
-def _build_record(item: dict[str, Any]) -> dict[str, object] | None:
+def _record_from_item(item: dict[str, Any]) -> dict[str, object] | None:
     if not isinstance(item, dict):
         return None
     attrs = item.get("attributes")
     if not isinstance(attrs, dict):
-        attrs = item
+        return None
 
-    grant_id = _clean_text(attrs.get("code") or item.get("id") or attrs.get("grant-id"))
+    grant_id = _clean_text(attrs.get("code") or item.get("id"))
     if not grant_id:
         return None
 
-    scheme_code = _extract_scheme_code(attrs, grant_id)
-    grantee = _clean_text(attrs.get("grantee") or attrs.get("grantee-institution") or attrs.get("institution"))
-    title = _clean_text(attrs.get("grant-title") or attrs.get("title") or attrs.get("project-title"))
-    summary = _clean_text(attrs.get("grant-summary") or attrs.get("summary") or attrs.get("description"))
-    if not summary:
-        summary = title
-    if not title:
-        title = summary
-    if not grantee or not title or not summary:
+    scheme = _scheme_code(attrs, grant_id)
+    if scheme not in ALLOWED_SCHEMES:
         return None
 
-    investigators = _as_list(attrs.get("investigators"))
-    if not investigators:
-        lead = _clean_text(attrs.get("lead-investigator") or attrs.get("lead_investigator"))
-        if lead:
-            investigators = [lead]
+    funder = _clean_text(attrs.get("grant-funder"))
+    if "australian research council" not in funder.lower():
+        return None
+
+    year = _parse_int(attrs.get("funding-commencement-year"))
+    if year is None or year < 2025:
+        return None
 
     for_codes = _extract_for_codes(attrs)
-    year = _extract_year(attrs)
-    amount = _extract_amount(attrs)
+    if not any(code in FOR_CODES for code in for_codes):
+        return None
 
-    links = item.get("links")
-    url = ""
-    if isinstance(links, dict):
-        url = _clean_text(links.get("self"))
-    if not url:
-        url = f"{BASE}/RGS/API/grants/{grant_id}"
-    if url.startswith("http://"):
-        url = "https://" + url[len("http://"):]
-    if not url.startswith("https://"):
-        url = urljoin(BASE + "/", url)
+    grantee = _clean_text(attrs.get("grantee"))
+    if not grantee:
+        return None
+
+    title = _clean_text(attrs.get("grant-title"))
+    if not title:
+        return None
+
+    summary = _clean_text(attrs.get("grant-summary"))
+    if not summary:
+        summary = title
+
+    lead = _clean_text(attrs.get("lead-investigator"))
+    all_inv = _split_investigators(attrs.get("investigators"))
+    if lead:
+        investigators = [lead] + [n for n in all_inv if n != lead]
+    else:
+        investigators = all_inv
+    if not investigators:
+        return None
+
+    amount = _parse_float(attrs.get("grant-value"))
+
+    url = f"https://dataportal.arc.gov.au/NCGP/Web/Grant/Grant/{grant_id}"
+    norm_grantee = _norm(grantee)
+    is_go8 = norm_grantee in GO8
+    is_regional = norm_grantee in REGIONAL
 
     record: dict[str, object] = {
         "grant_id": grant_id,
-        "scheme_code": scheme_code,
+        "scheme_code": scheme,
         "grantee_institution": grantee,
         "investigators": investigators,
         "field_of_research_codes": for_codes,
@@ -245,59 +221,23 @@ def _build_record(item: dict[str, Any]) -> dict[str, object] | None:
         "project_title": title,
         "url": url,
         "summary": summary,
-        "is_go8_institution": _is_go8(grantee),
-        "is_regional_institution": _is_regional(grantee),
+        "is_go8_institution": is_go8,
+        "is_regional_institution": is_regional,
+        "lead_investigator": lead,
+        "co_investigators": [n for n in investigators if n != lead],
+        "grant_funder": funder,
     }
     if amount is not None:
         record["funding_amount_aud"] = amount
     return record
 
 
-def _parse_payload(body: str) -> list[dict[str, object]]:
-    if not body or not body.strip():
-        return []
-    try:
-        payload = json.loads(body)
-    except Exception:
-        return []
-
-    items: list[Any] = []
-    if isinstance(payload, dict):
-        data = payload.get("data")
-        if isinstance(data, list):
-            items = data
-        elif isinstance(data, dict):
-            items = [data]
-        elif isinstance(payload.get("grants"), list):
-            items = payload["grants"]
-    elif isinstance(payload, list):
-        items = payload
-
-    records: list[dict[str, object]] = []
-    seen: set[str] = set()
-    for item in items:
-        rec = _build_record(item)
-        if rec is None:
-            continue
-        gid = str(rec["grant_id"])
-        if gid in seen:
-            continue
-        seen.add(gid)
-        records.append(rec)
-    return records
-
-
 async def fetch(http_client) -> list[dict[str, object]]:
-    urls = [
-        API_URL,
-        API_URL + "?page%5Bnumber%5D=1&page%5Bsize%5D=50",
-        API_URL + "?page%5Bnumber%5D=2&page%5Bsize%5D=50",
-    ]
-
-    all_records: list[dict[str, object]] = []
+    records: list[dict[str, object]] = []
     seen_ids: set[str] = set()
 
-    for url in urls:
+    for code in FOR_CODES:
+        url = f"{API_BASE}?filter={code}&page%5Bsize%5D=100"
         try:
             resp = await http_client.get(url, headers=HEADERS)
             body = resp.text()
@@ -305,14 +245,28 @@ async def fetch(http_client) -> list[dict[str, object]]:
             continue
         if not body or not body.strip():
             continue
-        records = _parse_payload(body)
-        for rec in records:
-            gid = str(rec.get("grant_id", ""))
-            if not gid or gid in seen_ids:
+        try:
+            payload = json.loads(body)
+        except Exception:
+            continue
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, list):
+            continue
+        for item in data:
+            rec = _record_from_item(item)
+            if rec is None:
+                continue
+            gid = str(rec["grant_id"])
+            if gid in seen_ids:
                 continue
             seen_ids.add(gid)
-            all_records.append(rec)
-        if len(all_records) >= 20:
-            break
+            records.append(rec)
 
-    return all_records
+    records.sort(
+        key=lambda r: (
+            0 if r.get("is_regional_institution") else 1,
+            -int(r.get("funding_commencement_year") or 0),
+            -float(r.get("funding_amount_aud") or 0.0),
+        )
+    )
+    return records
