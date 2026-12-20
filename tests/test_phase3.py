@@ -170,3 +170,50 @@ def test_cli_list_workspace(capsys: pytest.CaptureFixture[str]) -> None:
     out = json.loads(capsys.readouterr().out)
     assert len(out["topics"]) >= 2
     assert len(out["subscriptions"]) >= 2
+
+
+def test_argusbench_workspace_audit_reports_dual_denominator_by_region(tmp_path: Path) -> None:
+    from argus.eval.bench import evaluate_workspace_streams
+
+    ws = tmp_path / "workspace"
+    (ws / "topics" / "ok_topic").mkdir(parents=True)
+    (ws / "topics" / "missing_stream_topic").mkdir(parents=True)
+    for tid, region in (("ok_topic", "AU"), ("missing_stream_topic", "US")):
+        (ws / "topics" / tid / "topic.yaml").write_text(
+            f"""
+topic_id: {tid}
+name: {tid}
+version: v0.2
+status: active
+active_tier: L0a
+schedule_cron: "0 * * * *"
+scope:
+  region: {region}
+entrypoint: fetcher.py
+min_sample_count: 1
+required_schema:
+  - name: title
+    type: string
+    required: true
+    min_fill_rate: 1.0
+""",
+            encoding="utf-8",
+        )
+        (ws / "topics" / tid / "fetcher.py").write_text(
+            "async def fetch(http_client):\n    return []\n",
+            encoding="utf-8",
+        )
+
+    streams = tmp_path / "streams"
+    (streams / "ok_topic").mkdir(parents=True)
+    (streams / "ok_topic" / "2026-12.jsonl").write_text(
+        json.dumps({"event_id": "e1", "url": "https://example.edu.au/1", "payload": {"title": "Live Grant"}}) + "\n",
+        encoding="utf-8",
+    )
+
+    rep = evaluate_workspace_streams(ws, streams)
+    assert rep.metrics.total == 2
+    assert rep.metrics.coverage == 0.5
+    assert rep.metrics.accuracy == 1.0
+    assert rep.metrics.complete_accuracy == 0.5
+    assert set(rep.by_region) == {"AU", "US"}

@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field
+
+from argus.fast_loop.runner import load_topic_config
+from argus.sandbox.ast_guard import validate_fetcher_ast
+from argus.sandbox.verifier import verify_records_against_topic
+from argus.storage.streams import load_latest_payloads
 
 GoldDecision = Literal["accept", "reject", "either"]
 PredictedDecision = Literal["accept", "reject"] | None
@@ -127,3 +133,93 @@ def assert_consistent_multi_model_gold(runs_by_model: Mapping[str, Sequence[Benc
             if prev is not None and prev != row.gold:
                 raise ValueError(f"{model}: conflicting gold for '{row.case_id}' ({row.gold} vs {prev})")
             gold_map[row.case_id] = row.gold
+
+
+@dataclass(frozen=True)
+class TopicBenchAudit:
+    topic_id: str
+    region: str
+    role: str
+    active_tier: str
+    ast_ok: bool
+    stream_records: int
+    passed: bool
+    required_fill_rate: float
+    violations: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class WorkspaceBenchReport:
+    metrics: DualDenominatorMetrics
+    by_region: dict[str, DualDenominatorMetrics]
+    topics: list[TopicBenchAudit]
+
+
+def evaluate_workspace_streams(
+    workspace_root: Path,
+    streams_root: Path,
+) -> WorkspaceBenchReport:
+    """Offline zero-cost ArgusBench audit of all active Topics and their persisted JSONL streams."""
+    topics_dir = workspace_root / "topics"
+    audits: list[TopicBenchAudit] = []
+    rows: list[BenchEvalRow] = []
+    rows_by_region: dict[str, list[BenchEvalRow]] = {}
+
+    if topics_dir.exists():
+        for p in sorted(topics_dir.glob("*/topic.yaml")):
+            cfg = load_topic_config(workspace_root, p.parent.name)
+            if cfg.status != "active" or not cfg.entrypoint:
+                continue
+            region = str(cfg.scope.get("region") or "global")
+            fetcher_path = p.parent / cfg.entrypoint
+            ast_res = (
+                validate_fetcher_ast(fetcher_path.read_text(encoding="utf-8"))
+                if fetcher_path.exists()
+                else None
+            )
+            ast_ok = bool(ast_res and ast_res.ok)
+            payloads = load_latest_payloads(streams_root, cfg.topic_id, limit=200)
+            if not payloads:
+                pred: PredictedDecision = None
+                audits.append(
+                    TopicBenchAudit(
+                        topic_id=cfg.topic_id,
+                        region=region,
+                        role=cfg.role,
+                        active_tier=cfg.active_tier.value,
+                        ast_ok=ast_ok,
+                        stream_records=0,
+                        passed=False,
+                        required_fill_rate=0.0,
+                        violations=["no persisted JSONL stream records yet"],
+                    )
+                )
+            else:
+                ver = verify_records_against_topic(payloads, cfg)
+                ok = ast_ok and ver.passed
+                pred = "accept" if ok else "reject"
+                viols = list(ver.violations)
+                if ast_res and not ast_res.ok:
+                    viols.extend(ast_res.violations)
+                audits.append(
+                    TopicBenchAudit(
+                        topic_id=cfg.topic_id,
+                        region=region,
+                        role=cfg.role,
+                        active_tier=cfg.active_tier.value,
+                        ast_ok=ast_ok,
+                        stream_records=len(payloads),
+                        passed=ok,
+                        required_fill_rate=ver.required_fill_rate,
+                        violations=viols,
+                    )
+                )
+            row = BenchEvalRow(case_id=cfg.topic_id, gold="accept", predicted=pred, stratum=region)
+            rows.append(row)
+            rows_by_region.setdefault(region, []).append(row)
+
+    return WorkspaceBenchReport(
+        metrics=compute_dual_denominator_metrics(rows),
+        by_region={reg: compute_dual_denominator_metrics(rlist) for reg, rlist in sorted(rows_by_region.items())},
+        topics=audits,
+    )

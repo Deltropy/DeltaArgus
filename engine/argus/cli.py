@@ -11,6 +11,7 @@ from pathlib import Path
 
 from argus.config import ArgusSettings
 from argus.contracts import TicketEnvelope, TicketPriority, TicketRequester, TicketType
+from argus.eval.bench import evaluate_workspace_streams
 from argus.fast_loop.event_bus import load_all_subscriptions
 from argus.fast_loop.runner import load_topic_config, run_topic_fast_loop
 from argus.fast_loop.scheduler import run_all_active_topics
@@ -368,6 +369,34 @@ async def _cmd_run_all(repo_root: Path, *, auto_heal: bool = False) -> int:
         await db.close()
 
 
+async def _cmd_bench(repo_root: Path) -> int:
+    report = evaluate_workspace_streams(repo_root / "workspace", repo_root / "data" / "streams")
+    spend_by_service: dict[str, dict[str, object]] = {}
+    db_path = repo_root / "data" / "argus.db"
+    if db_path.exists():
+        db = await open_db(db_path)
+        try:
+            async with db.execute(
+                "SELECT service, COUNT(*) AS calls, ROUND(COALESCE(SUM(cost_usd), 0.0), 6) AS total_usd "
+                "FROM receipts WHERE status IN ('received', 'completed') GROUP BY service ORDER BY service"
+            ) as cur:
+                for row in await cur.fetchall():
+                    spend_by_service[str(row["service"])] = {
+                        "calls": int(row["calls"]),
+                        "total_usd": float(row["total_usd"]),
+                    }
+        finally:
+            await db.close()
+    payload = {
+        "metrics": asdict(report.metrics),
+        "by_region": {k: asdict(v) for k, v in report.by_region.items()},
+        "topics": [asdict(t) for t in report.topics],
+        "spend_by_service": spend_by_service,
+    }
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="argus", description="DeltaArgus Adaptive Research Engine CLI")
     parser.add_argument("--root", type=Path, default=_default_repo_root(), help="Repository root directory")
@@ -399,6 +428,8 @@ def main(argv: list[str] | None = None) -> int:
     p_mem = sub.add_parser("curate-memory", help="Scan run logs and promote recurring heuristics")
     p_mem.add_argument("--min-occurrences", type=int, default=3)
     p_mem.add_argument("--apply", action="store_true", help="Write promotions into workspace/memory/STRATEGIES.md")
+
+    sub.add_parser("bench", help="Run zero-cost ArgusBench dual-denominator audit across all active workspace streams")
 
     args = parser.parse_args(argv)
     root = args.root.resolve()
@@ -434,4 +465,6 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_cmd_check_providers(root))
     if args.command == "curate-memory":
         return _cmd_curate_memory(root, min_occurrences=args.min_occurrences, apply=args.apply)
+    if args.command == "bench":
+        return asyncio.run(_cmd_bench(root))
     return 1
