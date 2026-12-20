@@ -15,9 +15,11 @@ from argus.fast_loop.event_bus import load_all_subscriptions
 from argus.fast_loop.runner import load_topic_config, run_topic_fast_loop
 from argus.providers.llm import LLMPatchGenerator, OpenAICompatLLM
 from argus.providers.search import ExaKeylessClient, FirecrawlScrapeClient, TavilySearchClient
+from argus.routing.http_client import GuardedHttpClient
 from argus.routing.live_prober import LiveProbeBackend
 from argus.slow_loop.mailbox import TicketMailbox
 from argus.slow_loop.memory_curator import promote_to_strategies
+from argus.slow_loop.project_architect import ProjectArchitect
 from argus.slow_loop.topic_engineer import TopicEngineer
 from argus.storage.db import open_db
 from argus.storage.receipts import PaidReceiptLedger
@@ -28,13 +30,22 @@ def _default_repo_root() -> Path:
 
 
 async def _cmd_run_topic(repo_root: Path, topic_id: str) -> int:
+    settings = ArgusSettings.from_env(repo_root)
     db = await open_db(repo_root / "data" / "argus.db")
     try:
+        ledger = PaidReceiptLedger(db)
+        firecrawl = (
+            FirecrawlScrapeClient(api_key=settings.firecrawl_api_key, ledger=ledger)
+            if settings.firecrawl_api_key
+            else None
+        )
+        http_client = GuardedHttpClient(l2_scraper=firecrawl)
         summary = await run_topic_fast_loop(
             workspace_root=repo_root / "workspace",
             streams_root=repo_root / "data" / "streams",
             db=db,
             topic_id=topic_id,
+            http_client=http_client,
         )
         print(json.dumps(asdict(summary), ensure_ascii=False, indent=2, default=str))
         return 0 if summary.verification.passed else 2
@@ -153,9 +164,15 @@ async def _cmd_create_topic(repo_root: Path, topic_id: str) -> int:
             if settings.firecrawl_api_key
             else None
         )
-        prober = LiveProbeBackend(tavily=tavily, firecrawl=firecrawl)
+        http_client = GuardedHttpClient(l2_scraper=firecrawl)
+        prober = LiveProbeBackend(http_client=http_client, tavily=tavily, firecrawl=firecrawl)
         patcher = LLMPatchGenerator(llm)
-        engineer = TopicEngineer(repo_root=repo_root, prober=prober, patcher=patcher)
+        engineer = TopicEngineer(
+            repo_root=repo_root,
+            prober=prober,
+            patcher=patcher,
+            http_client=http_client,
+        )
         mailbox = TicketMailbox(db, tickets_archive_dir=repo_root / "workspace" / "tickets")
 
         now = datetime.now(UTC)
@@ -180,10 +197,57 @@ async def _cmd_create_topic(repo_root: Path, topic_id: str) -> int:
         await db.close()
 
 
+async def _cmd_onboard_project(repo_root: Path, goal: str) -> int:
+    settings = ArgusSettings.from_env(repo_root)
+    if not settings.llm_api_key:
+        raise RuntimeError("LLM_API_KEY is required in .env to run Project Architect")
+    db = await open_db(repo_root / "data" / "argus.db")
+    try:
+        ledger = PaidReceiptLedger(db)
+        llm = OpenAICompatLLM(
+            base_url=settings.llm_base_url,
+            api_key=settings.llm_api_key,
+            model=settings.llm_model,
+            ledger=ledger,
+        )
+        tavily = TavilySearchClient(api_key=settings.tavily_api_key, ledger=ledger) if settings.tavily_api_key else None
+        mailbox = TicketMailbox(db, tickets_archive_dir=repo_root / "workspace" / "tickets")
+        architect = ProjectArchitect(
+            workspace_root=repo_root / "workspace",
+            llm=llm,
+            tavily=tavily,
+            mailbox=mailbox,
+        )
+        res = await architect.onboard(goal, write_workspace=True)
+        out = {
+            "project_id": res.project_id,
+            "name": res.blueprint.project.name,
+            "reused_topics": res.reused_topics,
+            "created_topics": res.created_topics,
+            "enqueued_tickets": res.enqueued_tickets,
+            "llm_cost_usd": res.llm_cost_usd,
+            "discovered_sources": {
+                tid: {
+                    "seed_url": src.seed_url,
+                    "source_domain": src.source_domain,
+                    "candidates": [h.url for h in src.candidate_hits],
+                }
+                for tid, src in res.discovered_sources.items()
+            },
+        }
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 0
+    finally:
+        await db.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="argus", description="DeltaArgus Adaptive Research Engine CLI")
     parser.add_argument("--root", type=Path, default=_default_repo_root(), help="Repository root directory")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p_onboard = sub.add_parser("onboard-project", help="Run Project Architect to decompose a broad goal into Topics & Tickets")
+    p_onboard.add_argument("goal", help="Natural-language research goal and user background")
 
     p_run = sub.add_parser("run-topic", help="Execute a Topic's deterministic L0 fast loop")
     p_run.add_argument("topic_id", help="Topic ID under workspace/topics/")
@@ -200,6 +264,8 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     root = args.root.resolve()
+    if args.command == "onboard-project":
+        return asyncio.run(_cmd_onboard_project(root, args.goal))
     if args.command == "run-topic":
         return asyncio.run(_cmd_run_topic(root, args.topic_id))
     if args.command == "create-topic":

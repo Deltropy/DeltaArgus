@@ -5,10 +5,12 @@ from __future__ import annotations
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from argus.routing.classifier import classify_response
 from argus.routing.ssrf import SSRFBlockedError, assert_public_url
 
 DEFAULT_USER_AGENT = "Mozilla/5.0 (compatible; DeltaArgus/0.1; +https://github.com/delta-argus)"
@@ -66,6 +68,7 @@ class GuardedHttpClient:
         allow_private: bool = False,
         private_hosts: Sequence[str] = (),
         transport: httpx.AsyncBaseTransport | None = None,
+        l2_scraper: Any | None = None,
     ) -> None:
         self._timeout_sec = timeout_sec
         self._max_bytes = max_bytes
@@ -73,6 +76,39 @@ class GuardedHttpClient:
         self._allow_private = allow_private
         self._private_hosts = tuple(private_hosts)
         self._transport = transport
+        self._l2_scraper = l2_scraper
+
+    async def scrape_markdown(self, url: str) -> tuple[str, str]:
+        """Fetch clean page text/markdown: tries L0a direct first, escalates to L2 Firecrawl on WAF/SPA."""
+        assert_public_url(
+            url,
+            allow_private=self._allow_private,
+            private_hosts=self._private_hosts,
+            via_egress_proxy=bool(
+                os.environ.get("HTTPS_PROXY")
+                or os.environ.get("https_proxy")
+                or os.environ.get("HTTP_PROXY")
+                or os.environ.get("http_proxy")
+            )
+            and self._transport is None,
+        )
+        if self._l2_scraper is not None:
+            scraped = await self._l2_scraper.scrape(url)
+            if scraped.markdown.strip():
+                return str(scraped.markdown), "L2"
+
+        resp = await self.get(url)
+        body = resp.text()
+        cls = classify_response(
+            body=body,
+            content_type=resp.headers.get("content-type", ""),
+            asked_url=url,
+            landed_url=resp.url,
+            http_status=resp.status_code,
+        )
+        if cls.status == "ok":
+            return body, "L0a"
+        raise RuntimeError(f"Page blocked ({cls.block_kind or cls.status}): {cls.reason}")
 
     async def get(
         self,

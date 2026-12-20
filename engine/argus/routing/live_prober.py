@@ -139,7 +139,7 @@ class LiveProbeBackend:
             return ProbeOutcome(
                 status="ok",
                 tier_used=AcquisitionTier.L2,
-                sample_records=[{"url": scraped.url, "title": scraped.title, "markdown": scraped.markdown[:2000]}],
+                sample_records=[{"url": scraped.url, "title": scraped.title, "markdown": scraped.markdown[:4000]}],
                 cost_usd=total_cost,
             )
 
