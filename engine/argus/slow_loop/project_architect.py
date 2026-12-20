@@ -531,8 +531,21 @@ class ProjectArchitect:
         system: str,
         user: str,
         temperature: float = 0.2,
+        prefer_thinking: bool = True,
     ) -> tuple[dict[str, Any], float]:
-        """Run deep-thinking LLM JSON call with automatic non-thinking fallback if reasoning hits max_tokens."""
+        """Run LLM JSON call with automatic 16k non-thinking fallback if reasoning hits max_tokens."""
+        if not prefer_thinking:
+            reply = await self._llm.chat(
+                purpose=purpose,
+                system=system,
+                user=user,
+                temperature=temperature,
+                max_tokens=16384,
+                thinking=False,
+                attempt_tag="nothink-16k",
+            )
+            return _extract_raw_json(reply.content), reply.cost_usd
+
         try:
             reply = await self._llm.chat(
                 purpose=purpose,
@@ -550,9 +563,9 @@ class ProjectArchitect:
                 system=system,
                 user=user,
                 temperature=temperature,
-                max_tokens=8192,
+                max_tokens=16384,
                 thinking=False,
-                attempt_tag="nothink-fallback",
+                attempt_tag="nothink-fallback-16k",
             )
         return _extract_raw_json(reply.content), reply.cost_usd
 
@@ -651,6 +664,7 @@ class ProjectArchitect:
             system=CONVERGE_SYSTEM_PROMPT,
             user=user_msg,
             temperature=0.2,
+            prefer_thinking=False,
         )
         normalized = _normalize_blueprint_payload(raw)
         blueprint = ArchitectureBlueprint.model_validate(normalized)

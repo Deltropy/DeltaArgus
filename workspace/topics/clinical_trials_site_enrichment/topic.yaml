@@ -1,0 +1,107 @@
+topic_id: clinical_trials_site_enrichment
+name: ClinicalTrials.gov / NIH RePORTER 肺结节 AI 研究站点与 PI 富化（低成本临床证据来源）
+version: v0.1
+status: draft
+role: entity_enrichment
+active_tier: L0a
+downgrade_feasible: null
+schedule_cron: 0 8 * * 3
+upstream_topic_id: fda_cdrh_lung_cad_registry
+join_keys:
+- sponsor
+- site_name
+- principal_investigator
+- device_vendor
+scope:
+  region: US
+  languages:
+  - en
+  source_domain: reporter.nih.gov
+  seed_url: https://reporter.nih.gov/project-details/11178443
+  search_queries:
+  - site:clinicaltrials.gov lung nodule CT "artificial intelligence" OR "deep learning"
+    recruiting completed United States
+  - site:clinicaltrials.gov "pulmonary nodule" "risk prediction" OR "malignancy" AI
+    sponsor site
+  - site:reporter.nih.gov AI lung nodule detection CT deep learning R01 R21 U01
+  - site:reporter.nih.gov "Early Detection Research Network" EDRN lung cancer biomarker
+  - site:sbir.gov eligibility foreign-owned small business concern 51 percent US ownership
+  candidate_urls:
+  - https://reporter.nih.gov/project-details/11178443
+  - https://reporter.nih.gov/project-details/10389388
+  - https://clinicaltrials.gov/study/NCT05738031
+  - https://clinicaltrials.gov/study/NCT04482114
+  - https://clinicaltrials.gov/study/NCT05481762
+  - https://clinicaltrials.gov/study/NCT07951879
+  taxonomy_codes:
+  - NCT
+  - R01
+  - R21
+  - U01
+  - EDRN
+  - SBIR
+  - MIDRC
+  - NLST
+  - LIDC-IDRI
+  - LUNA16
+entrypoint: null
+min_sample_count: 3
+required_schema:
+- name: title
+  type: string
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: url
+  type: url
+  required: true
+  min_fill_rate: 1.0
+  pattern: null
+- name: summary
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: nct_or_grant_id
+  type: string
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+- name: sponsor
+  type: string
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+- name: site_name
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: principal_investigator
+  type: string
+  required: false
+  min_fill_rate: 0.7
+  pattern: null
+- name: device_vendor_used
+  type: string
+  required: false
+  min_fill_rate: 0.6
+  pattern: null
+- name: recruitment_status
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: funding_source
+  type: string
+  required: false
+  min_fill_rate: 0.7
+  pattern: null
+disqualifiers:
+- 非美国站点且无美国合作方的研究，不得作为美国临床证据来源
+- 把 SBIR 资助当作中国注册主体可申请的资金池（51% 美国所有权硬约束）
+- 已完成且数据已封闭、无算法替换/对比空间的历史研究
+regression_guards:
+- 每条记录必须保留 nct_or_grant_id 以支持逐跳回溯
+- device_vendor_used 必须与 FDA 台账中的 submitter 名称可对齐
+- recruitment_status 必须保留原始枚举值，不得归并

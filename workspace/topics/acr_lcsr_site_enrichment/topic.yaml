@@ -1,0 +1,103 @@
+topic_id: acr_lcsr_site_enrichment
+name: ACR 肺癌筛查登记处（LCSR）站点名录 + Lung-RADS v2022 质量口径（Hop 2 实体富化）
+version: v0.1
+status: draft
+role: entity_enrichment
+active_tier: L2
+downgrade_feasible: null
+schedule_cron: 0 7 * * 2
+upstream_topic_id: cms_ldct_utilization_registry
+join_keys:
+- provider_name
+- state
+- facility_name
+scope:
+  region: US
+  languages:
+  - en
+  source_domain: www.acr.org
+  seed_url: https://www.acr.org/Practice-Management-Quality-Informatics/Registries/Lung-Cancer-Screening-Registry
+  search_queries:
+  - site:acr.org "Lung Cancer Screening Registry" participating sites find a screening
+    center directory
+  - site:acr.org Lung-RADS 2022 assessment categories 4A 4B 4X risk of malignancy
+    download
+  - site:acr.org Lung Cancer Screening Registry required data elements submission
+    quality metrics
+  - site:acr.org "AI-LAB" OR "Assess-AI" OR "Certify-AI" algorithm validation radiology
+  - site:cancer.gov NCI-Designated Cancer Centers directory state list
+  - site:ncorp.cancer.gov NCORP community sites research base list
+  candidate_urls:
+  - https://www.acr.org/Practice-Management-Quality-Informatics/Registries/Lung-Cancer-Screening-Registry
+  - https://cs.acr.org/Practice-Management-Quality-Informatics/Registries/Lung-Cancer-Screening-Registry
+  - https://nrdrsupport.acr.org/support/solutions/articles/11000091589-lcs-locator-tool
+  - https://cdas.cancer.gov/publications/808
+  - https://cdas.cancer.gov/publications/807
+  - https://cdas.cancer.gov/publications/2255
+  taxonomy_codes:
+  - Lung-RADS 0
+  - Lung-RADS 1
+  - Lung-RADS 2
+  - Lung-RADS 3
+  - Lung-RADS 4A
+  - Lung-RADS 4B
+  - Lung-RADS 4X
+  - LCSR
+  - NCI-Designated Cancer Center
+  - NCORP
+entrypoint: null
+min_sample_count: 3
+required_schema:
+- name: title
+  type: string
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: url
+  type: url
+  required: true
+  min_fill_rate: 1.0
+  pattern: null
+- name: summary
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: facility_name
+  type: string
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+- name: state
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: lcsr_participating
+  type: boolean
+  required: true
+  min_fill_rate: 0.8
+  pattern: null
+- name: institution_class
+  type: string
+  required: true
+  min_fill_rate: 0.8
+  pattern: null
+- name: lung_rads_version
+  type: string
+  required: false
+  min_fill_rate: 0.7
+  pattern: null
+- name: matched_cms_provider_id
+  type: string
+  required: false
+  min_fill_rate: 0.6
+  pattern: null
+disqualifiers:
+- 未参与 ACR LCSR 或无法确认 LDCT 筛查资质的机构，不得进入目标站点池
+- 仅出现在"Top Hospitals"榜单而无 LCSR/筛查业务流证据的机构
+- 使用 Lung-RADS 旧版本（非 v2022）口径的机构记录需标记而非直接采信
+regression_guards:
+- 每条站点记录必须保留 matched_cms_provider_id 以维持与 Hop 1 台账的可回溯连接
+- institution_class 必须区分 NCI-designated / community / NCORP affiliate
+- Lung-RADS 类别必须使用 v2022 的 0/1/2/3/4A/4B/4X 完整枚举

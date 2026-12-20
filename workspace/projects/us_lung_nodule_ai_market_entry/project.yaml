@@ -1,0 +1,25 @@
+project_id: us_lung_nodule_ai_market_entry
+name: 中国 AI 肺结节 CT 算法进入美国市场：监管路径 / 报销结构 / 合作站点 / 地缘合规 四线并行侦察
+goal: 以最低合规与临床成本，为中小体量中国注册主体的肺结节/早期肺癌 CT 辅助诊断算法确定：(1) 最省钱的 FDA 路径（510(k) 借用 predicate
+  vs De Novo）与精确产品码/适应症措辞；(2) 真实可用的支付与商业模式（识别 MS-DRG/C-APC 打包陷阱、NTAP/TCET 入口、71271
+  筛查工作流嵌入点）；(3) 可低成本合作的美国临床站点与渠道分发方（ACR LCSR 站点、CPT 71271 高体量机构、AI marketplace 白标）；(4)
+  会静默终结交易的地缘与数据合规红线（28 CFR Part 202、HIPAA/州法、HGRAC、§524B、FASCSA）。
+constraints:
+  entity_jurisdiction: CN
+  budget_profile: low_budget_smb
+  no_us_entity_yet: true
+  no_fda_interaction_history: true
+  no_us_clinical_data: true
+  cannot_afford_pma: true
+  core_asset: lung_nodule_early_lung_cancer_ct_cad
+  training_data_origin: china_cohort_likely
+  target_market: US_commercial
+  hard_redline: 28 CFR Part 202 covered data transaction + HGRAC export + §524B cyber
+    device
+owner_tags:
+- medtech_ai
+- radiology_ai
+- fda_510k
+- cms_reimbursement
+- geo_compliance
+- us_market_entry

@@ -1,0 +1,104 @@
+topic_id: cms_ldct_utilization_registry
+name: CMS 理赔公开使用文件：CPT 71271 LDCT 筛查体量按 provider 反查（买单方名单）
+version: v0.1
+status: draft
+role: upstream_registry
+active_tier: L2
+downgrade_feasible: null
+schedule_cron: 0 6 1 * *
+upstream_topic_id: null
+join_keys: []
+scope:
+  region: US
+  languages:
+  - en
+  source_domain: data.cms.gov
+  seed_url: https://data.cms.gov/tools/medicare-physician-other-practitioner-look-up-tool/provider/1407047038
+  search_queries:
+  - site:data.cms.gov Medicare Physician Other Practitioner Look-up Tool 71271 low
+    dose ct scan lung cancer screening
+  - site:data.cms.gov "Medicare Part B National Summary Data File" HCPCS annual volume
+    download
+  - site:data.cms.gov Provider Data Catalog radiology lung cancer screening facility
+    utilization dataset
+  - site:cms.gov Medicare enrollment radiology imaging facility LDCT screening accreditation
+    requirements
+  candidate_urls:
+  - https://data.cms.gov/tools/medicare-physician-other-practitioner-look-up-tool/provider/1407047038
+  - https://data.cms.gov/tools/medicare-physician-other-practitioner-look-up-tool/provider/1861679441
+  - https://data.cms.gov/tools/medicare-physician-other-practitioner-look-up-tool/provider/1295173706
+  - https://data.cms.gov/tools/medicare-physician-other-practitioner-look-up-tool/provider/1437443892
+  - https://data.cms.gov/tools/medicare-physician-other-practitioner-look-up-tool/provider/1497848634
+  - https://data.cms.gov/tools/medicare-physician-other-practitioner-look-up-tool/provider/1821564709
+  taxonomy_codes:
+  - '71271'
+  - G0296
+  - R91.1
+  - Z12.2
+  - LDCT
+entrypoint: null
+min_sample_count: 5
+required_schema:
+- name: title
+  type: string
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: url
+  type: url
+  required: true
+  min_fill_rate: 1.0
+  pattern: null
+- name: summary
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: provider_name
+  type: string
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+- name: provider_npi_or_id
+  type: string
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+- name: hcpcs_code
+  type: string
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: place_of_service
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: number_of_services
+  type: number
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+- name: number_of_beneficiaries
+  type: number
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+- name: avg_medicare_payment
+  type: number
+  required: false
+  min_fill_rate: 0.8
+  pattern: null
+- name: state
+  type: string
+  required: false
+  min_fill_rate: 0.7
+  pattern: null
+disqualifiers:
+- 非 71271 / G0296 的 HCPCS 记录（如诊断性胸部 CT 71250/71260/71270）不得混入筛查体量排序
+- 无 NPI 或无法回溯到 data.cms.gov 原始 provider 页的聚合估算值
+- 把 submitted charge 当作 Medicare allowed/payment 的误读记录
+regression_guards:
+- 体量排序必须基于 number_of_services 而非收费金额
+- 每条记录必须保留 place_of_service，用于区分门诊/住院端打包影响
+- provider 标识必须可回连到 ACR LCSR 站点名录做 Hop 2 富化

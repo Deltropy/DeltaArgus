@@ -1,0 +1,128 @@
+topic_id: fda_cdrh_lung_cad_registry
+name: FDA CDRH 肺结节 CAD 清关主台账（510(k)/De Novo + Product Classification + AI-Enabled
+  Device List）
+version: v0.1
+status: draft
+role: upstream_registry
+active_tier: L0b
+downgrade_feasible: null
+schedule_cron: 0 4 * * 1
+upstream_topic_id: null
+join_keys: []
+scope:
+  region: US
+  languages:
+  - en
+  source_domain: www.accessdata.fda.gov
+  seed_url: https://www.accessdata.fda.gov/scripts/cdrh/cfdocs/cfPCD/classification.cfm?ID=OEB
+  search_queries:
+  - site:accessdata.fda.gov 510(k) "lung nodule" "computer-assisted detection" chest
+    CT predicate
+  - site:accessdata.fda.gov "Product Classification" "lung computed tomography system,
+    computer-aided detection" OEB
+  - site:fda.gov "Artificial Intelligence-Enabled Medical Devices" list radiology
+    lung nodule export
+  - site:accessdata.fda.gov De Novo classification "pulmonary nodule" malignancy risk
+    prediction DEN
+  candidate_urls:
+  - https://www.accessdata.fda.gov/scripts/cdrh/cfdocs/cfPCD/classification.cfm?ID=OEB
+  - https://www.accessdata.fda.gov/cdrh_docs/pdf20/K201560.pdf
+  - https://www.accessdata.fda.gov/cdrh_docs/pdf22/K221592.pdf
+  - https://www.accessdata.fda.gov/cdrh_docs/pdf20/K203258.pdf
+  - https://www.accessdata.fda.gov/cdrh_docs/pdf20/K201501.pdf
+  - https://www.accessdata.fda.gov/cdrh_docs/pdf24/K240554.pdf
+  taxonomy_codes:
+  - OEB
+  - MYN
+  - '892.2050'
+  - '892.2080'
+  - 510(k)
+  - De Novo
+  - CADe
+  - CADx
+  - concurrent read
+  - second reader
+  - triage-and-notification
+entrypoint: null
+min_sample_count: 5
+required_schema:
+- name: title
+  type: string
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: url
+  type: url
+  required: true
+  min_fill_rate: 1.0
+  pattern: null
+- name: summary
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: k_or_den_number
+  type: string
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+- name: product_code
+  type: string
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+- name: submitter
+  type: string
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+- name: submitter_country
+  type: string
+  required: false
+  min_fill_rate: 0.7
+  pattern: null
+- name: decision_date
+  type: date
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+- name: predicate_devices
+  type: array
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: indications_for_use_verbatim
+  type: string
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+- name: modality
+  type: string
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: is_cadx_malignancy_risk
+  type: boolean
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+- name: pccp_present
+  type: boolean
+  required: false
+  min_fill_rate: 0.6
+  pattern: null
+- name: clinical_evidence_scale
+  type: string
+  required: false
+  min_fill_rate: 0.6
+  pattern: null
+disqualifiers:
+- product_code MYN 或任何 Chest X-ray / 胸片 CADe 记录，不得作为胸部 CT 肺结节的 predicate 候选
+- 适应症措辞超出 concurrent read / second reader 范围的记录，不得直接借用为 predicate
+- 无 510(k)/DEN 号或无法回溯到 accessdata.fda.gov 原始 PDF 的二手新闻稿/厂商博客条目
+- 把 CADx（恶性概率分层）与 CADe（检出）混为一谈的记录
+regression_guards:
+- 每条记录必须保留 Indications for Use 原文，不得改写或摘要替代
+- product_code 与 modality 必须同时存在且一致（CT vs X-ray 不可混淆）
+- predicate 链必须可逐跳回溯到已清关 K 号
+- 中国注册主体（如 K240554）记录必须单独标记，作为路径可行性先例保留

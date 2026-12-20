@@ -1,0 +1,119 @@
+topic_id: cms_payment_packaging_ledger
+name: CMS 支付与打包台账（PFS / OPPS Addendum B / HCPCS / NCD 210.14 / NTAP / TCET）
+version: v0.1
+status: draft
+role: upstream_registry
+active_tier: L0b
+downgrade_feasible: null
+schedule_cron: 0 5 * * 1
+upstream_topic_id: null
+join_keys: []
+scope:
+  region: US
+  languages:
+  - en
+  source_domain: www.cms.gov
+  seed_url: https://www.cms.gov/research-statistics-data-and-systemscms-information-technologyhetshelpmcare-notification-archive/medicare-hets-270271-information-bulletin-hets-hcpcs-code-change-effective-january-1-2021
+  search_queries:
+  - site:cms.gov OPPS Addendum B "Comprehensive APC" radiology CT packaged no separate
+    payment
+  - site:cms.gov HCPCS Level II code file 71271 G0296 lung cancer screening LDCT
+  - site:cms.gov "New Technology Add-on Payment" NTAP eligibility breakthrough device
+    criteria
+  - site:cms.gov "Transitional Coverage for Emerging Technologies" TCET final notice
+    breakthrough device
+  - site:cms.gov NCD 210.14 lung cancer screening eligibility age 50 77 pack-year
+    criteria
+  - site:cms.gov MS-DRG Definitions Manual respiratory neoplasms 180 181 182
+  candidate_urls:
+  - https://www.cms.gov/research-statistics-data-and-systemscms-information-technologyhetshelpmcare-notification-archive/medicare-hets-270271-information-bulletin-hets-hcpcs-code-change-effective-january-1-2021
+  - https://cms.gov/newsroom/fact-sheets/calendar-year-cy-2026-medicare-physician-fee-schedule-final-rule-cms-1832-f
+  - https://www.cms.gov/files/document/r10906cp.pdf
+  - https://www.cms.gov/files/document/mm14315-medicare-physician-fee-schedule-final-rule-summary-cy-2026.pdf
+  - https://www.cms.gov/files/document/mm12691-national-coverage-determination-ncd-21014-reconsideration-screening-lung-cancer-low-dose.pdf
+  - https://www.cms.gov/files/document/r11388cp.pdf
+  taxonomy_codes:
+  - '71271'
+  - G0296
+  - G0297
+  - '71250'
+  - '71260'
+  - '71270'
+  - NCD 210.14
+  - C-APC
+  - MS-DRG 180
+  - MS-DRG 181
+  - MS-DRG 182
+  - NTAP
+  - TCET
+  - NCCI
+  - R91.1
+  - Z12.2
+entrypoint: null
+min_sample_count: 4
+required_schema:
+- name: title
+  type: string
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: url
+  type: url
+  required: true
+  min_fill_rate: 1.0
+  pattern: null
+- name: summary
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: code
+  type: string
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+- name: code_system
+  type: string
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+- name: payment_status
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: is_bundled
+  type: boolean
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: effective_date
+  type: date
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: eligibility_age_range
+  type: string
+  required: false
+  min_fill_rate: 0.7
+  pattern: null
+- name: pack_year_threshold
+  type: string
+  required: false
+  min_fill_rate: 0.7
+  pattern: null
+- name: source_document_type
+  type: string
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+disqualifiers:
+- 任何声称放射 AI 存在独立可申报 CPT/HCPCS 码但无法回溯到 CMS/AMA 原始文件的条目
+- 把 G0297 当作现行有效码（已于 2021-01-01 停用，由 71271 取代）
+- 把乳腺摄影 CAD 的专门计费指令（R1775B3）外推为肺结节 CAD 有对等独立码
+- 把 USPSTF 2021 的 50–80 岁口径当作 CMS 计费口径（CMS NCD 210.14 复议为 50–77 岁）
+regression_guards:
+- 每个码必须标注 code_system 与 source_document_type（PFS/OPPS/HCPCS/NCD/Transmittal）
+- is_bundled 判定必须引用具体打包机制（C-APC / MS-DRG / NCCI）
+- NCD 210.14 的年龄与包年阈值必须逐字保留原文，不得四舍五入或改写
+- NTAP/TCET 条目必须标注是否以 Breakthrough Device Designation 为前提

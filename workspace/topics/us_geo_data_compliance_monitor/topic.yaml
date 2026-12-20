@@ -1,0 +1,108 @@
+topic_id: us_geo_data_compliance_monitor
+name: 地缘与数据合规红线监控（28 CFR Part 202 / HIPAA CSP / §524B / 21 CFR 807.40 / HGRAC）
+version: v0.1
+status: draft
+role: policy_monitor
+active_tier: L0b
+downgrade_feasible: null
+schedule_cron: 0 3 * * *
+upstream_topic_id: null
+join_keys: []
+scope:
+  region: US
+  languages:
+  - en
+  - zh
+  source_domain: www.ecfr.gov
+  seed_url: https://www.ecfr.gov/on/2025-04-08/title-28/chapter-I/part-202/subpart-D
+  search_queries:
+  - site:ecfr.gov 28 CFR Part 202 covered data transaction prohibited restricted personal
+    health data
+  - site:justice.gov Data Security Program EO 14117 country of concern health data
+    final rule
+  - site:fda.gov cyber device section 524B premarket cybersecurity SBOM vulnerability
+    disclosure
+  - site:ecfr.gov 21 CFR 807.40 foreign manufacturer United States agent registration
+  - site:fda.gov Predetermined Change Control Plan guidance artificial intelligence
+    device
+  - site:gov.cn 人类遗传资源管理条例 实施细则 数据出境 备案 审批
+  candidate_urls:
+  - https://www.ecfr.gov/on/2025-04-08/title-28/chapter-I/part-202/subpart-D
+  - https://www.hhs.gov/hipaa/for-professionals/faq/do-the-hipaa-rules-allow-a-covered-entity-or-business-associate-to-use-a-csp-that-stores-ephi-on-servers-outside-of-the-united-states/index.html
+  - https://www.ecfr.gov/api/renderer/v1/content/enhanced/current/title-28?part=202&section=202.401
+  - https://drafting.ecfr.gov/current/title-28/chapter-I/part-202/subpart-C?toc=1
+  - https://drafting.ecfr.gov/on/2025-04-08/title-28/chapter-I/part-202/subpart-C
+  taxonomy_codes:
+  - 28 CFR Part 202
+  - '202.303'
+  - '202.304'
+  - '202.401'
+  - EO 14117
+  - FD&C Act 524B
+  - 21 CFR 807.40
+  - PCCP
+  - HIPAA BAA
+  - HGRAC
+  - FASCSA
+entrypoint: null
+min_sample_count: 3
+required_schema:
+- name: title
+  type: string
+  required: true
+  min_fill_rate: 0.95
+  pattern: null
+- name: url
+  type: url
+  required: true
+  min_fill_rate: 1.0
+  pattern: null
+- name: summary
+  type: string
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: rule_identifier
+  type: string
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+- name: jurisdiction
+  type: string
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+- name: effective_date
+  type: date
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: transaction_class
+  type: string
+  required: true
+  min_fill_rate: 0.8
+  pattern: null
+- name: is_prohibited
+  type: boolean
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: applies_to_cn_entity
+  type: boolean
+  required: true
+  min_fill_rate: 0.85
+  pattern: null
+- name: material_change_flag
+  type: boolean
+  required: true
+  min_fill_rate: 0.9
+  pattern: null
+disqualifiers:
+- 合规律师推文/咨询白皮书替代法规原文的条目
+- 把 HIPAA 合规等同于 28 CFR Part 202 合规的误判（两者独立，后者与 HIPAA 无关）
+- 未标注 effective_date 或未区分 Subpart C（禁止）与 Subpart D（限制）的条目
+regression_guards:
+- 每条记录必须保留 rule_identifier 与 jurisdiction，禁止跨法域合并
+- is_prohibited 与 applies_to_cn_entity 必须同时存在，用于红线判定
+- 任何 material_change_flag=true 的条目必须触发全项目红线复核
+- 中国侧规则（HGRAC/CAC）必须与美方规则分列，不得互相替代

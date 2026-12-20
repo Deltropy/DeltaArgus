@@ -1,0 +1,108 @@
+project_id: us_lung_nodule_ai_market_entry
+edges:
+- topic_id: fda_cdrh_lung_cad_registry
+  weight: 3.0
+  filter_expr:
+    keywords:
+    - lung nodule
+    - pulmonary nodule
+    - computer-assisted detection
+    - OEB
+    - 510(k)
+    - De Novo
+    - CADe
+    - CADx
+    exclude_keywords:
+    - chest X-ray
+    - MYN
+    - mammography
+    - press release
+  trigger_on:
+  - new_item
+  - material_diff
+  cooldown_minutes: 720
+- topic_id: cms_payment_packaging_ledger
+  weight: 2.5
+  filter_expr:
+    keywords:
+    - '71271'
+    - G0296
+    - NCD 210.14
+    - C-APC
+    - MS-DRG
+    - NTAP
+    - TCET
+    - packaged
+    exclude_keywords:
+    - G0297
+    - mammography CAD
+  trigger_on:
+  - policy_change
+  - material_diff
+  - threshold_crossed
+  cooldown_minutes: 720
+- topic_id: cms_ldct_utilization_registry
+  weight: 2.0
+  filter_expr:
+    keywords:
+    - '71271'
+    - low dose ct
+    - lung cancer screening
+    - number of services
+    exclude_keywords:
+    - '71250'
+    - '71260'
+    - '71270'
+  trigger_on:
+  - new_item
+  - threshold_crossed
+  cooldown_minutes: 1440
+- topic_id: acr_lcsr_site_enrichment
+  weight: 2.0
+  filter_expr:
+    keywords:
+    - Lung Cancer Screening Registry
+    - Lung-RADS
+    - participating site
+    - NCORP
+    - NCI-Designated
+    exclude_keywords:
+    - top hospitals ranking
+    - award
+  trigger_on:
+  - new_item
+  cooldown_minutes: 1440
+- topic_id: clinical_trials_site_enrichment
+  weight: 1.8
+  filter_expr:
+    keywords:
+    - lung nodule
+    - pulmonary nodule
+    - artificial intelligence
+    - deep learning
+    - recruiting
+    exclude_keywords:
+    - SBIR eligibility
+    - pediatric
+  trigger_on:
+  - new_item
+  cooldown_minutes: 1440
+- topic_id: us_geo_data_compliance_monitor
+  weight: 3.5
+  filter_expr:
+    keywords:
+    - 28 CFR Part 202
+    - EO 14117
+    - covered data transaction
+    - personal health data
+    - 524B
+    - '807.40'
+    - HGRAC
+    - bulk sensitive data
+    exclude_keywords:
+    - opinion
+    - webinar
+  trigger_on:
+  - policy_change
+  - material_diff
+  cooldown_minutes: 180
