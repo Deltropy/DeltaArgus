@@ -70,7 +70,13 @@ def validate_fetcher_ast(source_code: str) -> ASTValidationResult:
             if isinstance(node.func, ast.Name) and node.func.id in FORBIDDEN_CALLS:
                 violations.append(f"Line {node.lineno}: forbidden builtin call '{node.func.id}'")
             elif isinstance(node.func, ast.Attribute) and node.func.attr in FORBIDDEN_CALLS:
-                violations.append(f"Line {node.lineno}: forbidden attribute call '.{node.func.attr}'")
+                is_re_compile = (
+                    node.func.attr == "compile"
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "re"
+                )
+                if not is_re_compile:
+                    violations.append(f"Line {node.lineno}: forbidden attribute call '.{node.func.attr}'")
         elif isinstance(node, ast.Attribute) and node.attr.startswith("__") and node.attr.endswith("__"):
             violations.append(f"Line {node.lineno}: forbidden dunder attribute access '.{node.attr}'")
 

@@ -1,0 +1,15 @@
+{
+  "ticket_id": "tkt_extend_arc_grants_registry_20261220105639",
+  "topic_id": "arc_grants_registry",
+  "outcome": "READY",
+  "new_version": "v0.3",
+  "active_tier": "L0a",
+  "metrics": {
+    "steps_used": 4,
+    "cost_usd": 0.001613,
+    "sample_count": 63,
+    "required_fill_rate": 1.0
+  },
+  "git_commit": "a72f75e",
+  "human_action_required": null
+}

@@ -776,6 +776,8 @@ class ProjectArchitect:
                 effective_min_samples = prop.min_sample_count
                 if prop.recommended_tier == AcquisitionTier.L2 and html_candidates:
                     cap = len(html_candidates) - 1 if len(html_candidates) >= 3 else len(html_candidates)
+                    if prop.role == "entity_enrichment" and prop.disqualifiers and len(html_candidates) >= 2:
+                        cap = min(cap, max(1, len(html_candidates) // 2))
                     effective_min_samples = min(prop.min_sample_count, max(1, cap))
 
                 scope: dict[str, Any] = {

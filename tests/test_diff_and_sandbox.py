@@ -89,8 +89,9 @@ def test_ast_guard_blocks_dangerous_code_and_allows_safe_fetcher() -> None:
     dunder_escape = "x = ().__class__.__bases__\n"
     assert not validate_fetcher_ast(dunder_escape).ok
 
-    good_code = "import json\nfrom urllib.parse import urlencode\nasync def fetch(http_client):\n    return []\n"
+    good_code = "import json, re\nfrom urllib.parse import urlencode\nPAT = re.compile(r'\\d+')\nasync def fetch(http_client):\n    return []\n"
     assert validate_fetcher_ast(good_code).ok
+    assert not validate_fetcher_ast("compile('1+1', '<x>', 'eval')\n").ok
 
 
 def test_schema_verifier_enforces_fill_rate_and_types() -> None:

@@ -1,0 +1,15 @@
+{
+  "ticket_id": "tkt_create_arc_pi_hdr_enrichment_20261220110017",
+  "topic_id": "arc_pi_hdr_enrichment",
+  "outcome": "FAILED",
+  "new_version": null,
+  "active_tier": "L2",
+  "metrics": {
+    "steps_used": 8,
+    "cost_usd": 0.004435,
+    "sample_count": 2,
+    "required_fill_rate": 1.0
+  },
+  "git_commit": null,
+  "human_action_required": null
+}
