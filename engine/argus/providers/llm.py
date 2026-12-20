@@ -84,7 +84,7 @@ class OpenAICompatLLM:
         system: str,
         user: str,
         temperature: float = 0.1,
-        max_tokens: int = 2048,
+        max_tokens: int = 4096,
         subject: str | None = None,
         attempt_tag: str = "0",
     ) -> ChatCompletionResult:
@@ -123,7 +123,15 @@ class OpenAICompatLLM:
             usage = data.get("usage") or {}
             pt = int(usage.get("prompt_tokens") or 0)
             ct = int(usage.get("completion_tokens") or 0)
-            content = str(data["choices"][0]["message"]["content"])
+            choice = data["choices"][0]
+            content = str(choice["message"].get("content") or "")
+            finish_reason = str(choice.get("finish_reason") or "")
+            if not content.strip() and finish_reason == "length":
+                raise ProviderRejectedError(
+                    f"{self._service_name} exhausted max_tokens={max_tokens} during reasoning before emitting content",
+                    status_code=200,
+                    retryable=True,
+                )
             return CallOutcome(
                 response={"content": content, "model": str(data.get("model") or self._model), "usage": {"prompt_tokens": pt, "completion_tokens": ct}},
                 cost_usd=_estimate_llm_cost(pt, ct),

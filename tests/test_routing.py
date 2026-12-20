@@ -93,6 +93,19 @@ def test_fake_200_classifier_and_anti_false_positive_invariant() -> None:
     assert spa.block_kind == PageBlockKind.SPA_SHELL
     assert recommend_next_tier(AcquisitionTier.L0A, spa.block_kind) == AcquisitionTier.L2
 
+    # Radware Bot Manager Fake-200 JS challenge (observed live on make-it-in-germany.com) -> WAF -> L2!
+    radware_html = "<html><head><title>Radware Page</title></head><body>Verifying your browser before proceeding... Incident ID: 123</body></html>"
+    rw = classify_response(
+        body=radware_html,
+        content_type="text/html",
+        asked_url="https://www.make-it-in-germany.com/en/visa",
+        landed_url="https://www.make-it-in-germany.com/en/visa",
+        http_status=200,
+    )
+    assert rw.status == "blocked"
+    assert rw.block_kind == PageBlockKind.WAF
+    assert recommend_next_tier(AcquisitionTier.L0B, rw.block_kind) == AcquisitionTier.L2
+
     # Normal long technical article discussing Cloudflare 502 and CAPTCHA -> MUST stay ok!
     article_html = (
         "<html><head><title>How Cloudflare mitigated a 502 bad gateway incident</title></head><body>"

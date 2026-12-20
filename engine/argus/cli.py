@@ -6,14 +6,19 @@ import argparse
 import asyncio
 import json
 from dataclasses import asdict
+from datetime import UTC, datetime
 from pathlib import Path
 
 from argus.config import ArgusSettings
+from argus.contracts import TicketEnvelope, TicketRequester, TicketType
 from argus.fast_loop.event_bus import load_all_subscriptions
 from argus.fast_loop.runner import load_topic_config, run_topic_fast_loop
-from argus.providers.llm import OpenAICompatLLM
+from argus.providers.llm import LLMPatchGenerator, OpenAICompatLLM
 from argus.providers.search import ExaKeylessClient, FirecrawlScrapeClient, TavilySearchClient
+from argus.routing.live_prober import LiveProbeBackend
+from argus.slow_loop.mailbox import TicketMailbox
 from argus.slow_loop.memory_curator import promote_to_strategies
+from argus.slow_loop.topic_engineer import TopicEngineer
 from argus.storage.db import open_db
 from argus.storage.receipts import PaidReceiptLedger
 
@@ -82,7 +87,8 @@ async def _cmd_check_providers(repo_root: Path) -> int:
                     purpose="provider_smoke",
                     system="Reply with exactly OK.",
                     user="ping",
-                    max_tokens=8,
+                    max_tokens=128,
+                    attempt_tag="v2",
                 )
                 results["llm"] = {"ok": True, "model": r.model, "reply": r.content.strip(), "reused": r.reused}
             except Exception as exc:  # noqa: BLE001
@@ -128,6 +134,52 @@ async def _cmd_check_providers(repo_root: Path) -> int:
         await db.close()
 
 
+async def _cmd_create_topic(repo_root: Path, topic_id: str) -> int:
+    settings = ArgusSettings.from_env(repo_root)
+    if not settings.llm_api_key:
+        raise RuntimeError("LLM_API_KEY is required in .env to run Topic Engineer")
+    db = await open_db(repo_root / "data" / "argus.db")
+    try:
+        ledger = PaidReceiptLedger(db)
+        llm = OpenAICompatLLM(
+            base_url=settings.llm_base_url,
+            api_key=settings.llm_api_key,
+            model=settings.llm_model,
+            ledger=ledger,
+        )
+        tavily = TavilySearchClient(api_key=settings.tavily_api_key, ledger=ledger) if settings.tavily_api_key else None
+        firecrawl = (
+            FirecrawlScrapeClient(api_key=settings.firecrawl_api_key, ledger=ledger)
+            if settings.firecrawl_api_key
+            else None
+        )
+        prober = LiveProbeBackend(tavily=tavily, firecrawl=firecrawl)
+        patcher = LLMPatchGenerator(llm)
+        engineer = TopicEngineer(repo_root=repo_root, prober=prober, patcher=patcher)
+        mailbox = TicketMailbox(db, tickets_archive_dir=repo_root / "workspace" / "tickets")
+
+        now = datetime.now(UTC)
+        ticket = TicketEnvelope(
+            ticket_id=f"tkt_create_{topic_id}_{now.strftime('%Y%m%d%H%M%S')}",
+            type=TicketType.TOPIC_CREATE,
+            topic_id=topic_id,
+            idempotency_key=f"create:{topic_id}:{now.strftime('%Y%m%d%H%M%S')}",
+            requester=TicketRequester(kind="project_architect", ref_id="cli"),
+            created_at=now,
+        )
+        await mailbox.enqueue(ticket)
+        claimed = await mailbox.claim_next(topic_id=topic_id)
+        if claimed is None:
+            print(json.dumps({"error": f"Topic {topic_id} actor is currently busy"}, ensure_ascii=False))
+            return 1
+        receipt, checkpoint = await engineer.execute_ticket(claimed.envelope, checkpoint=claimed.checkpoint)
+        await mailbox.settle(receipt, checkpoint=checkpoint)
+        print(receipt.model_dump_json(indent=2))
+        return 0 if receipt.outcome.value == "READY" else 2
+    finally:
+        await db.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="argus", description="DeltaArgus Adaptive Research Engine CLI")
     parser.add_argument("--root", type=Path, default=_default_repo_root(), help="Repository root directory")
@@ -135,6 +187,9 @@ def main(argv: list[str] | None = None) -> int:
 
     p_run = sub.add_parser("run-topic", help="Execute a Topic's deterministic L0 fast loop")
     p_run.add_argument("topic_id", help="Topic ID under workspace/topics/")
+
+    p_create = sub.add_parser("create-topic", help="Run Topic Engineer slow loop to probe, generate, verify, and commit fetcher.py")
+    p_create.add_argument("topic_id", help="Topic ID under workspace/topics/")
 
     sub.add_parser("list-workspace", help="Validate and list configured Topics and Project subscriptions")
     sub.add_parser("check-providers", help="Verify DeepSeek LLM, Tavily, Firecrawl, and Exa keyless connectivity")
@@ -147,6 +202,8 @@ def main(argv: list[str] | None = None) -> int:
     root = args.root.resolve()
     if args.command == "run-topic":
         return asyncio.run(_cmd_run_topic(root, args.topic_id))
+    if args.command == "create-topic":
+        return asyncio.run(_cmd_create_topic(root, args.topic_id))
     if args.command == "list-workspace":
         return _cmd_list_workspace(root)
     if args.command == "check-providers":

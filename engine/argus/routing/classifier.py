@@ -56,13 +56,14 @@ _GEO_BLOCK_BODY_RE = re.compile(
     re.IGNORECASE,
 )
 _WAF_TITLE_RE = re.compile(
-    r"^(?:access denied|403 forbidden|forbidden|request blocked|blocked|too many requests|"
+    r"^(?:access denied|403 forbidden|forbidden|request blocked|blocked|too many requests|radware page|"
     r"访问受限|无权访问|访问被拒绝|请求被拦截)$",
     re.IGNORECASE,
 )
 _WAF_BODY_RE = re.compile(
     r"^(?:access denied|you don't have permission to access|request blocked|your ip has been blocked|"
-    r"web application firewall|您的访问受限|请求被防火墙拦截|访问过于频繁)",
+    r"web application firewall|radware page\b|verifying your browser before proceeding|"
+    r"您的访问受限|请求被防火墙拦截|访问过于频繁)",
     re.IGNORECASE,
 )
 _SOFT_404_TITLE_RE = re.compile(

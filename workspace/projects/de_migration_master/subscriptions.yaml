@@ -14,3 +14,9 @@ edges:
       keywords: ["Software", "Backend", "Python", "Data"]
     trigger_on: ["threshold_crossed"]
     cooldown_minutes: 720
+  - topic_id: de_arbeitnow_jobs
+    weight: 1.8
+    filter_expr:
+      keywords: ["Software", "Engineer", "Python", "Backend", "Data", "Developer"]
+    trigger_on: ["new_item", "material_diff"]
+    cooldown_minutes: 360
