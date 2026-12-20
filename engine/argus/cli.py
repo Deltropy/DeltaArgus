@@ -263,7 +263,11 @@ async def _cmd_create_topic(
                 type=ticket_type,
                 topic_id=topic_id,
                 idempotency_key=f"{prefix}:{topic_id}:{now.strftime('%Y%m%d%H%M%S')}",
-                priority=TicketPriority.URGENT if ticket_type == TicketType.TOPIC_EXTEND else TicketPriority.NORMAL,
+                priority=(
+                    TicketPriority.URGENT
+                    if ticket_type in (TicketType.TOPIC_EXTEND, TicketType.TOPIC_HEAL)
+                    else TicketPriority.NORMAL
+                ),
                 requester=TicketRequester(kind="project_architect", ref_id="cli"),
                 created_at=now,
                 payload={"instruction": instruction} if instruction else {},
