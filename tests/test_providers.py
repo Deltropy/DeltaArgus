@@ -199,3 +199,84 @@ async def test_jina_reader_header_warnings_and_l2_failover(tmp_path: Path) -> No
         assert tier == "L2" and "Fallback OK" in md
     finally:
         await db.close()
+
+
+async def test_socialdata_x_search_article_and_per_bucket_storm_guard(tmp_path: Path) -> None:
+    import pytest
+
+    from argus.providers.socialdata import SOCIALDATA_STORM_THRESHOLD, SocialDataXClient
+    from argus.storage.receipts import ProviderRejectedError
+
+    db = await open_db(tmp_path / "argus.db")
+    search_calls = 0
+
+    def sd_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal search_calls
+        path = request.url.path
+        if path == "/twitter/search":
+            search_calls += 1
+            if "storm" in str(request.url):
+                return httpx.Response(500, text="upstream X error")
+            return httpx.Response(
+                200,
+                json={
+                    "tweets": [
+                        {
+                            "id_str": "12345",
+                            "tweet_created_at": "2026-12-20T10:00:00Z",
+                            "full_text": "Hiring 2 fully-funded PhD students &amp; check https://t.co/abc https://t.co/media",
+                            "user": {"name": "Prof AI", "screen_name": "prof_ai"},
+                            "entities": {
+                                "urls": [{"url": "https://t.co/abc", "expanded_url": "https://lab.edu.au/phd"}],
+                                "media": [{"type": "photo", "media_url_https": "https://pbs.twimg.com/img.jpg"}],
+                            },
+                            "favorite_count": 120,
+                            "retweet_count": 30,
+                        }
+                    ]
+                },
+            )
+        if path == "/twitter/article/12345":
+            return httpx.Response(
+                200,
+                json={
+                    "article": {
+                        "title": "Lab PhD Guide",
+                        "content_state": {
+                            "blocks": [
+                                {"type": "header-two", "text": "Funding"},
+                                {"type": "unstyled", "text": "Full tuition + AUD 40k stipend."},
+                            ]
+                        },
+                    }
+                },
+            )
+        return httpx.Response(404)
+
+    try:
+        ledger = PaidReceiptLedger(db)
+        sd = SocialDataXClient(
+            api_key="sd-test",
+            ledger=ledger,
+            retry_delays_sec=(0.0, 0.0),
+            transport=httpx.MockTransport(sd_handler),
+        )
+        hits = await sd.search_as_hits("PhD fully funded AI Australia")
+        assert len(hits) == 1
+        assert "https://lab.edu.au/phd" in hits[0].snippet
+        assert "https://t.co/media" not in hits[0].snippet
+        assert "&amp;" not in hits[0].snippet
+
+        art = await sd.get_article("12345")
+        assert art is not None and art.title == "Lab PhD Guide"
+        assert "## Funding" in art.markdown
+
+        # Drive search bucket into 5xx storm; verify lookup bucket stays unaffected!
+        for i in range(SOCIALDATA_STORM_THRESHOLD):
+            with pytest.raises(ProviderRejectedError):
+                await sd.search_tweets(f"storm-{i}", window=f"w{i}")
+        assert sd.bucket_in_storm("search")
+        assert not sd.bucket_in_storm("lookup")
+        assert await sd.get_article("12345") is not None
+    finally:
+        await db.close()
