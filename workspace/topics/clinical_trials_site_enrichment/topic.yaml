@@ -1,10 +1,10 @@
 topic_id: clinical_trials_site_enrichment
 name: ClinicalTrials.gov / NIH RePORTER 肺结节 AI 研究站点与 PI 富化（低成本临床证据来源）
-version: v0.1
-status: draft
+version: v0.2
+status: active
 role: entity_enrichment
 active_tier: L0a
-downgrade_feasible: null
+downgrade_feasible: true
 schedule_cron: 0 8 * * 3
 upstream_topic_id: fda_cdrh_lung_cad_registry
 join_keys:
@@ -16,8 +16,9 @@ scope:
   region: US
   languages:
   - en
-  source_domain: reporter.nih.gov
-  seed_url: https://reporter.nih.gov/project-details/11178443
+  source_domain: clinicaltrials.gov
+  seed_url: https://clinicaltrials.gov/api/v2/studies?query.cond=lung+nodule&query.term=artificial+intelligence&pageSize=25
+  api_endpoint: https://clinicaltrials.gov/api/v2/studies?query.cond=lung+nodule&query.term=artificial+intelligence&pageSize=25
   search_queries:
   - site:clinicaltrials.gov lung nodule CT "artificial intelligence" OR "deep learning"
     recruiting completed United States
@@ -44,7 +45,7 @@ scope:
   - NLST
   - LIDC-IDRI
   - LUNA16
-entrypoint: null
+entrypoint: fetcher.py
 min_sample_count: 3
 required_schema:
 - name: title
