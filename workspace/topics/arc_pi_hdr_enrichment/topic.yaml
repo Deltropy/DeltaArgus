@@ -1,7 +1,7 @@
 topic_id: arc_pi_hdr_enrichment
 name: ARC PI → HDR 招生页/个人页核验（Hop 2 实体富化）
-version: v0.1
-status: draft
+version: v0.2
+status: active
 role: entity_enrichment
 active_tier: L2
 downgrade_feasible: null
@@ -36,8 +36,8 @@ scope:
   - '4604'
   - '4608'
   - '4611'
-entrypoint: null
-min_sample_count: 3
+entrypoint: fetcher.py
+min_sample_count: 2
 required_schema:
 - name: project_title
   type: string
