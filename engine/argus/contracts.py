@@ -246,6 +246,8 @@ class SourceWeightMeta(BaseModel):
     registry_version: str | None = None
     update_cadence_hint: str | None = None
     consecutive_failures: int = Field(default=0, ge=0)
+    source_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    lifecycle_status: Literal["active", "degraded", "quarantined", "retired"] = "active"
     domain_tags: list[str] = Field(default_factory=list)
 
 

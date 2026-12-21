@@ -40,9 +40,12 @@ from argus.routing.capabilities import CapabilityRegistry
 from argus.routing.http_client import GuardedHttpClient
 from argus.routing.live_prober import LiveProbeBackend
 from argus.routing.probe import PatchrightXhrSniffer
+from argus.routing.source_scoring import SourceLifecycleManager, retire_dead_topic_if_needed
+from argus.routing.sources import SourceRegistry
 from argus.slow_loop.mailbox import TicketMailbox
 from argus.slow_loop.memory_curator import promote_to_strategies
 from argus.slow_loop.project_architect import ProjectArchitect
+from argus.slow_loop.source_scout import SourceScout
 from argus.slow_loop.topic_engineer import TopicEngineer
 from argus.storage.artifacts import ArtifactAccessDeniedError, ArtifactStore
 from argus.storage.db import open_db
@@ -295,7 +298,7 @@ async def _cmd_create_topic(
             jina=jina,
             registry=registry,
         )
-        patcher = LLMPatchGenerator(llm)
+        patcher = LLMPatchGenerator(llm, workspace_root=repo_root / "workspace")
         engineer = TopicEngineer(
             repo_root=repo_root,
             prober=prober,
@@ -423,7 +426,7 @@ async def _cmd_run_all(repo_root: Path, *, auto_heal: bool = False) -> int:
             engineer = TopicEngineer(
                 repo_root=repo_root,
                 prober=prober,
-                patcher=LLMPatchGenerator(llm),
+                patcher=LLMPatchGenerator(llm, workspace_root=repo_root / "workspace"),
                 http_client=http_client,
             )
         report = await run_all_active_topics(
@@ -498,7 +501,7 @@ async def _cmd_downgrade_scan(repo_root: Path, *, execute: bool, dry_run: bool) 
             engineer = TopicEngineer(
                 repo_root=repo_root,
                 prober=prober,
-                patcher=LLMPatchGenerator(llm),
+                patcher=LLMPatchGenerator(llm, workspace_root=repo_root / "workspace"),
                 http_client=http_client,
             )
         report = await run_downgrade_scan(
@@ -678,7 +681,7 @@ async def _cmd_daemon(
             engineer = TopicEngineer(
                 repo_root=repo_root,
                 prober=prober,
-                patcher=LLMPatchGenerator(llm),
+                patcher=LLMPatchGenerator(llm, workspace_root=repo_root / "workspace"),
                 http_client=http_client,
             )
 
@@ -834,6 +837,94 @@ async def _cmd_verify_artifact(
         await db.close()
 
 
+async def _cmd_source_scores(repo_root: Path, *, retire_check: bool) -> int:
+    ws = repo_root / "workspace"
+    db = await open_db(repo_root / "data" / "argus.db")
+    try:
+        registry = SourceRegistry.load(ws / "registry" / "sources.yaml")
+        lifecycle = SourceLifecycleManager(db)
+        cards = await lifecycle.list_scorecards(registry)
+        retired_topics: list[str] = []
+        if retire_check:
+            card_by_src = {c.source_id.lower(): c for c in cards}
+            for p in sorted((ws / "topics").glob("*/topic.yaml")):
+                cfg = load_topic_config(ws, p.parent.name)
+                src = str(cfg.scope.get("source_domain") or cfg.topic_id).lower()
+                card = card_by_src.get(src)
+                if card is not None and retire_dead_topic_if_needed(
+                    workspace_root=ws,
+                    topic_id=cfg.topic_id,
+                    scorecard=card,
+                    registry=registry,
+                ):
+                    retired_topics.append(cfg.topic_id)
+        print(
+            json.dumps(
+                {
+                    "count": len(cards),
+                    "retired_topics": retired_topics,
+                    "sources": [asdict(c) for c in cards],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+    finally:
+        await db.close()
+
+
+async def _cmd_scout_sources(
+    repo_root: Path,
+    *,
+    topic_id: str | None,
+    promote: bool,
+    max_candidates: int,
+) -> int:
+    settings = ArgusSettings.from_env(repo_root)
+    ws = repo_root / "workspace"
+    db = await open_db(repo_root / "data" / "argus.db")
+    try:
+        ledger = PaidReceiptLedger(db)
+        cap_reg = _load_capability_registry(repo_root)
+        search_router = _build_search_router(settings, ledger, registry=cap_reg)
+        firecrawl, jina = _build_l2_clients(settings, ledger)
+        http_client = GuardedHttpClient(l2_scraper=firecrawl, l2_fallback_scraper=jina)
+        mailbox = TicketMailbox(db, tickets_archive_dir=ws / "tickets")
+        source_reg = SourceRegistry.load(ws / "registry" / "sources.yaml")
+        scout = SourceScout(
+            db=db,
+            workspace_root=ws,
+            search_backend=search_router,
+            http_client=http_client,
+            mailbox=mailbox,
+            source_registry=source_reg,
+        )
+        if topic_id:
+            targets = [load_topic_config(ws, topic_id)]
+        else:
+            targets = [
+                load_topic_config(ws, p.parent.name)
+                for p in sorted((ws / "topics").glob("*/topic.yaml"))
+            ]
+            targets = [t for t in targets if t.status in ("active", "paused")]
+
+        reports = [
+            asdict(
+                await scout.scout_for_topic(
+                    t,
+                    max_candidates=max_candidates,
+                    promote=promote,
+                )
+            )
+            for t in targets
+        ]
+        print(json.dumps({"scouted_topics": len(reports), "reports": reports}, ensure_ascii=False, indent=2))
+        return 0
+    finally:
+        await db.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="argus", description="DeltaArgus Adaptive Research Engine CLI")
     parser.add_argument("--root", type=Path, default=_default_repo_root(), help="Repository root directory")
@@ -921,6 +1012,14 @@ def main(argv: list[str] | None = None) -> int:
     p_ver.add_argument("event_id")
     p_ver.add_argument("field_name")
     p_ver.add_argument("--scopes", default="public,internal", help="Comma-separated consumer access scopes")
+
+    p_scores = sub.add_parser("source-scores", help="Display dynamic multi-factor source scorecards and lifecycle states")
+    p_scores.add_argument("--retire-check", action="store_true", help="Pause active Topics whose primary source entered 'retired' status")
+
+    p_scout = sub.add_parser("scout-sources", help="Proactively discover, L0-probe, score, and optionally promote new candidate sources")
+    p_scout.add_argument("topic_id", nargs="?", default=None, help="Optional single Topic ID to scout (defaults to all active/paused Topics)")
+    p_scout.add_argument("--promote", action="store_true", help="Register high-scoring official sources into sources.yaml and enqueue TOPIC_EXTEND")
+    p_scout.add_argument("--max-candidates", type=int, default=5)
 
     args = parser.parse_args(argv)
     root = args.root.resolve()
@@ -1032,6 +1131,17 @@ def main(argv: list[str] | None = None) -> int:
                 event_id=args.event_id,
                 field_name=args.field_name,
                 scopes=scopes,
+            )
+        )
+    if args.command == "source-scores":
+        return asyncio.run(_cmd_source_scores(root, retire_check=args.retire_check))
+    if args.command == "scout-sources":
+        return asyncio.run(
+            _cmd_scout_sources(
+                root,
+                topic_id=args.topic_id,
+                promote=args.promote,
+                max_candidates=args.max_candidates,
             )
         )
     return 1

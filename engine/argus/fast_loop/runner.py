@@ -31,11 +31,17 @@ from argus.fast_loop.diff import (
     parse_temporal_anchor,
 )
 from argus.fast_loop.event_bus import PubSubEventBus
+from argus.fast_loop.health import (
+    classify_failure_cause,
+    compute_backoff_until,
+    record_topic_run_log,
+)
 from argus.routing.http_client import (
     DEFAULT_L0B_IMPERSONATE,
     CapturedRawResponse,
     GuardedHttpClient,
 )
+from argus.routing.source_scoring import SourceLifecycleManager
 from argus.routing.sources import SourceRegistry
 from argus.sandbox.ast_guard import validate_fetcher_ast
 from argus.sandbox.subprocess_runner import (
@@ -243,11 +249,15 @@ async def run_topic_fast_loop(
     source_domain = str(topic.scope.get("source_domain") or topic_id)
     source_registry = SourceRegistry.load(workspace_root / "registry" / "sources.yaml")
     source_entry = source_registry.resolve(source_domain)
+    lifecycle = SourceLifecycleManager(db)
+    pre_scorecard = await lifecycle.get_scorecard(source_domain, source_registry)
     source_meta = source_registry.to_source_weight_meta(
         source_domain,
         domain_tags=[str(topic.scope.get("region", "global"))],
         consecutive_failures=prev_fail_count,
         update_cadence_hint=topic.schedule_cron,
+        source_score=pre_scorecard.score,
+        lifecycle_status=pre_scorecard.lifecycle_status,
     )
     cadence_meta = await _compute_cadence_meta(db, topic, now=fetched_at)
     store = AppendOnlyStreamStore(db, streams_root)
@@ -262,10 +272,56 @@ async def run_topic_fast_loop(
             memory_limit_mb=memory_limit_mb,
         )
     except Exception as exc:
-        # Distinguish 404/410 dead page from generic fetch failure; NEVER emit world-fact deletions.
+        # 3-way failure attribution (budget / provider / source) + exponential backoff; NEVER emit deletions.
         err_str = str(exc)[:500]
+        cause = classify_failure_cause(exc)
         is_404 = bool(client.observed_statuses) and all(s in (404, 410) for s in client.observed_statuses)
         obs_status: ObservationStatus = "dead_page_404" if is_404 else "fetch_failed"
+        now_iso = fetched_at.isoformat()
+        next_fail = prev_fail_count + (1 if cause == "source" else 0)
+        backoff_dt = compute_backoff_until(cause, next_fail, now=fetched_at)
+        backoff_iso = backoff_dt.isoformat() if backoff_dt else None
+        if cause == "source":
+            await db.execute(
+                """
+                INSERT INTO topic_state (topic_id, last_fetch_at, fail_count, last_error, next_allowed_fetch_at)
+                VALUES (?, ?, 1, ?, ?)
+                ON CONFLICT(topic_id) DO UPDATE SET
+                    last_fetch_at=excluded.last_fetch_at,
+                    fail_count=topic_state.fail_count + 1,
+                    last_error=excluded.last_error,
+                    next_allowed_fetch_at=excluded.next_allowed_fetch_at
+                """,
+                (topic_id, now_iso, err_str, backoff_iso),
+            )
+        else:
+            await db.execute(
+                """
+                INSERT INTO topic_state (topic_id, last_fetch_at, fail_count, last_error, next_allowed_fetch_at)
+                VALUES (?, ?, 0, ?, ?)
+                ON CONFLICT(topic_id) DO UPDATE SET
+                    last_fetch_at=excluded.last_fetch_at,
+                    last_error=excluded.last_error,
+                    next_allowed_fetch_at=COALESCE(excluded.next_allowed_fetch_at, topic_state.next_allowed_fetch_at)
+                """,
+                (topic_id, now_iso, err_str, backoff_iso),
+            )
+        await db.commit()
+        await record_topic_run_log(
+            db,
+            topic_id=topic_id,
+            started_at=fetched_at,
+            status="failed" if cause == "source" else cause,
+            fetched_count=0,
+            error=err_str,
+        )
+        await lifecycle.record_run_outcome(
+            source_id=source_domain,
+            registry=source_registry,
+            ok=False,
+            is_source_failure=(cause == "source"),
+            now=fetched_at,
+        )
         await store.record_run_receipt(
             RunReceiptEvent(
                 producer_id=producer_id,
@@ -296,12 +352,25 @@ async def run_topic_fast_loop(
         await db.execute(
             """
             UPDATE topic_state
-            SET last_ok_at=?, last_fetch_at=?, fail_count=0, last_error=NULL
+            SET last_ok_at=?, last_fetch_at=?, fail_count=0, last_error=NULL, next_allowed_fetch_at=NULL
             WHERE topic_id=?
             """,
             (now_iso, now_iso, topic_id),
         )
         await db.commit()
+        await record_topic_run_log(
+            db,
+            topic_id=topic_id,
+            started_at=fetched_at,
+            status="ok",
+            fetched_count=0,
+        )
+        await lifecycle.record_run_outcome(
+            source_id=source_domain,
+            registry=source_registry,
+            ok=True,
+            now=fetched_at,
+        )
         await store.record_run_receipt(
             RunReceiptEvent(
                 producer_id=producer_id,
@@ -349,18 +418,42 @@ async def run_topic_fast_loop(
             and len(records) == 0
         ) or any("soft-404" in v for v in report.violations)
         fail_obs_status: ObservationStatus = "dead_page_404" if is_404_only else "fetch_failed"
+        backoff_dt = compute_backoff_until("source", prev_fail_count + 1, now=fetched_at)
         await db.execute(
             """
-            INSERT INTO topic_state (topic_id, last_fetch_at, fail_count, last_error)
-            VALUES (?, ?, 1, ?)
+            INSERT INTO topic_state (topic_id, last_fetch_at, fail_count, last_error, next_allowed_fetch_at)
+            VALUES (?, ?, 1, ?, ?)
             ON CONFLICT(topic_id) DO UPDATE SET
                 last_fetch_at=excluded.last_fetch_at,
                 fail_count=topic_state.fail_count + 1,
-                last_error=excluded.last_error
+                last_error=excluded.last_error,
+                next_allowed_fetch_at=excluded.next_allowed_fetch_at
             """,
-            (topic_id, now_iso, err_text),
+            (topic_id, now_iso, err_text, backoff_dt.isoformat() if backoff_dt else None),
         )
         await db.commit()
+        # Distinguish HTTP-200-but-0-items (status='ok', fetched_count=0 for `unstable` tracking) vs hard fail.
+        http_200_empty = (
+            len(records) == 0
+            and bool(client.observed_statuses)
+            and all(200 <= s < 300 for s in client.observed_statuses)
+        )
+        await record_topic_run_log(
+            db,
+            topic_id=topic_id,
+            started_at=fetched_at,
+            status="ok" if http_200_empty else "failed",
+            fetched_count=len(records),
+            error=err_text,
+        )
+        await lifecycle.record_run_outcome(
+            source_id=source_domain,
+            registry=source_registry,
+            ok=False,
+            fill_rate=report.required_fill_rate,
+            is_source_failure=True,
+            now=fetched_at,
+        )
         await store.record_run_receipt(
             RunReceiptEvent(
                 producer_id=producer_id,
@@ -551,18 +644,41 @@ async def run_topic_fast_loop(
     init_iso = now_iso if first_import else str(state_row["initialized_at"])  # type: ignore[index]
     await db.execute(
         """
-        INSERT INTO topic_state (topic_id, initialized_at, last_ok_at, last_fetch_at, fail_count, last_error)
-        VALUES (?, ?, ?, ?, 0, NULL)
+        INSERT INTO topic_state
+            (topic_id, initialized_at, last_ok_at, last_fetch_at, fail_count, last_error, next_allowed_fetch_at)
+        VALUES (?, ?, ?, ?, 0, NULL, NULL)
         ON CONFLICT(topic_id) DO UPDATE SET
             initialized_at=COALESCE(topic_state.initialized_at, excluded.initialized_at),
             last_ok_at=excluded.last_ok_at,
             last_fetch_at=excluded.last_fetch_at,
             fail_count=0,
-            last_error=NULL
+            last_error=NULL,
+            next_allowed_fetch_at=NULL
         """,
         (topic_id, init_iso, now_iso, now_iso),
     )
     await db.commit()
+    await record_topic_run_log(
+        db,
+        topic_id=topic_id,
+        started_at=fetched_at,
+        status="ok",
+        fetched_count=len(records),
+        created_count=created,
+        updated_count=updated,
+    )
+    verifiable_hits = sum(1 for ref, _ in stored_artifacts.values() if ref.verifiable)
+    verifiable_ratio = (
+        verifiable_hits / len(stored_artifacts) if stored_artifacts else 0.0
+    )
+    await lifecycle.record_run_outcome(
+        source_id=source_domain,
+        registry=source_registry,
+        ok=True,
+        fill_rate=report.required_fill_rate,
+        verifiable_ratio=verifiable_ratio,
+        now=fetched_at,
+    )
 
     final_obs_status: ObservationStatus = (
         "unchanged" if (created == 0 and updated == 0 and unchanged > 0) else default_obs_status

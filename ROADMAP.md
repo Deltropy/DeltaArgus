@@ -1,14 +1,26 @@
-# DeltaArgus 路线图
+# Argus 路线图
 
-2026-12-20 · 下一阶段提案，复选框表示尚待验收。保留 [V1 原里程碑](docs/ARCHITECTURE.md) 和 [生态契约备忘](docs/ECOSYSTEM_CONTRACTS.md)。本文描述出站契约演进，当前可用字段以 [contracts.py](engine/argus/contracts.py) 为准。
+2026-12-21 · 持续演进路线图，复选框表示尚待验收。保留 [V1 原里程碑](docs/ARCHITECTURE.md) 和 [生态契约备忘](docs/ECOSYSTEM_CONTRACTS.md)。当前可用契约字段以 [contracts.py](engine/argus/contracts.py) 为准。
 
 Argus 交付能复核的观测。World 负责跨来源实体归一、时间解释、冲突裁决和知识重建。Project 与 Topic 保留采集上下文，不能充当世界实体 ID。World 可以先读旧 JSONL，无须等待以下所有改动。
 
-## 当前基线
+## 当前基线（已完成 V1 缺口收口 + A1–A3）
 
-- 快循环已调用 extract_grounded_claims，校验材料来自规范化记录。历史样本允许 claims 为空。记录内匹配只能证明载荷包含该文本，不能证明原网页如此陈述。
-- [runner](engine/argus/fast_loop/runner.py) 中来源等级和采样类型仍为固定值。[流存储](engine/argus/storage/streams.py) 按 topic_id + item_key 比较上一版本，但没有把该键发给下游。二跳读取以 URL 优先去重，同页多条记录可能丢失。
-- JSONL 与 SQLite 索引分别写入。重试、采集器切换、同内容再次出现均需回放测试。
+- 已完成 `RECIPES.md` 读写与 30 天降维冷却、快环 `AtomicClaim` 原文校验、L0b `curl_cffi` TLS 拟真、L3 `Patchright` XHR 探路、`downgrade-scan`、`daemon` Cron + Webhook、`CapabilityRegistry` 健康度自学习选路、SQLite HTTP 304 持久化缓存与独立子进程沙盒。
+- 已完成 A1（作用域版本化 `identity_fields`、SQLite 同事务 Outbox、A→B→A 版本链、共键 2-Hop、分区恢复/半行/坏行隔离/缺号补发/冲突告警、V1/V2 Schema）、A2（受控原件留存 `ArtifactStore`、JSON Pointer/原文区间溯源、四态缺失语义与时间精度）、A3（来源注册表 `sources.yaml`、转载链去重、`delta_world` 缺口治理与 ArgusBench V2 交付指标）。
+
+## 深度代码审计发现的真实缺陷与理论必补闭环（A4–A6）
+
+对照“真正自适应调研引擎”的理论要求与源码逐行审计，识别出 6 项必须补齐的真实缺陷与核心闭环：
+
+1. **订阅过滤 `exclude_keywords` 逻辑反转缺陷（P0 Bug）**：`ProjectArchitect` 在 14 条真实订阅边中生成了 `exclude_keywords`，但 `event_bus.py` 的 `matches_filter()` 未特判该键，反而把它当成必须存在的普通字段做正向匹配，导致干净条目被误丢弃、含排除词条目反而放行。
+2. **健康遥测表 `topic_run_logs` 零写入、`unstable`/`revisions` 触发器处于休眠态（P0 缺陷）**：`db.py` 已建 `topic_run_logs` 表，但快环从未写入；`scheduler.py` 硬编码传 `runs_7d=0, zero_item_ok_runs_7d=0, noisy_revision_items_7d=0`，导致 5 类自愈中 2 类永不触发；且故障未按 `budget` / `provider` / `source` 三分归因，预算/厂商瞬态故障会误伤 `fail_count`。
+3. **缺少单域名并发控制与指数退避调度（P0 工程护栏）**：`GuardedHttpClient` 尚未接入 Per-Origin 信号量限制；`daemon` 未检查失败退避窗口，异常源站会在每个 Cron 周期被持续击打。
+4. **缺少动态信源评分与生命周期自动退市/替补（P0 理论必补）**：目前仅有静态等级（`T1`/`T1_5`/`T2`/`unknown`）与工具级路由分（`capabilities.yaml`），缺少针对“信息源本身”的动态多维评分（权威 × 可用率 × 原件可验证率 × 信噪比 × 新鲜度），也缺少永久失效信源的 `active → degraded → quarantined → retired` 自动退市与自动切换机制。
+5. **缺少主动信源侦察（Source Scout）与候选晋升流水线（P1 理论必补）**：目前只能被动等 `onboard-project` 或外部缺口信号加源，缺少定期为活跃/退化 Topic 发现新官方入口/API/RSS、做 L0 连通探测与权威初评、写入 `source_candidates` 并晋升至 `sources.yaml` 的主动扩源环。
+6. **策略记忆 `STRATEGIES.md` 只写不读（P1 闭环缺失）**：`Memory Curator` 晋升的运维教训尚未回灌给 `TopicEngineer` / `LLMPatchGenerator`，导致同类解析陷阱仍会重复踩坑。
+
+---
 
 ## A1 · P0 · 先稳定记录身份和交付
 
@@ -36,6 +48,32 @@ Argus 交付能复核的观测。World 负责跨来源实体归一、时间解�
 
 **验收**　同一转载链不计多份独立来源。重复缺口只启动一次任务，超预算或无进展时停止。补采结果经标准流回到 World，保留失败回执。
 
+---
+
+## A4 · P0 · 修复核心缺陷、激活全量健康遥测与自适应退避
+
+- [x] 修复 `event_bus.py` `matches_filter()` 对 `exclude_keywords` 反向过滤的缺陷，并支持 `min_*` / `max_*` 数值阈值匹配。
+- [x] 快环每次执行写入 `topic_run_logs`，并实施 `budget` / `provider` / `source` 三分故障归因（`budget` 冷却 15m 且不增 `fail_count`，`source` 指数退避最高 6h 写入 `next_allowed_fetch_at`）。
+- [x] `scheduler.py` 从 `topic_run_logs` 与 `stream_outbox` 真实计算 7 天 `runs_7d`、`zero_item_ok_runs_7d` 与 `noisy_revision_items_7d`，彻底激活 `unstable` 和 `revisions` 两类自愈触发器。
+- [x] 为 `GuardedHttpClient` 接入单 Origin 并发信号量（默认 8），并让 `daemon` 尊重 `next_allowed_fetch_at` 退避窗口。
+
+**验收**　带 `exclude_keywords` 的订阅边正确放行干净条目、拦截命中排除词的条目；预算/厂商错误不累加 `fail_count`；连续 200 空解析与高频噪声修订均自动派发 `TOPIC_HEAL`；退避期内 Cron 跳过异常源。
+
+## A5 · P0 · 动态信源评分与生命周期自动退市 / 替补
+
+- [x] 建立 SQLite `source_metrics` 与 `SourceScorer`，综合权威等级（转载折减）、30 天可用率、原件可验证率与字段填充率、反噪声信噪比、新鲜度输出 `0.0–1.0` 动态 `source_score`，并透传至 `SourceWeightMeta.source_score` 与 `sources.yaml` 健康摘要。
+- [x] 实现信源生命周期状态机 `active → degraded → quarantined → retired`（连续恢复成功可回升至 `active`），支持 `argus source-scores [--retire-check]` 审计与自动状态跃迁。
+- [x] 主信源进入 `retired` 时自动暂停对应失效 Topic（防止预算黑洞），记录退市审计日志，并自动触发一次同领域替代源侦察。
+
+**验收**　一手权威高可用源评分稳定高于低可用或转载源；连续失效/修复无果的信源自动经 `degraded → quarantined → retired` 并暂停失效 Topic，同时触发替代源发现；恢复可用后可自动回升为 `active`。
+
+## A6 · P1 · 主动信源侦察（Source Scout）与策略记忆回灌
+
+- [x] 新增 `SourceScout`（`argus scout-sources` + `daemon` 低频巡检），基于活跃/退化 Topic 的 `search_queries`、权威域名偏好与 Open-API 探针主动发现新信源，过滤低质与已退市域名，经零成本 L0 探测与评分写入 SQLite `source_candidates`，支持高置信自动晋升写入 `sources.yaml` 并派发 `TOPIC_EXTEND` / `TOPIC_CREATE`。
+- [x] 打通 `STRATEGIES.md` 读写闭环：`Memory Curator` 提供按 Topic/全局加载已晋升启发式规则并注入 `LLMPatchGenerator` 上下文；`daemon` 支持周期性日志压缩晋升。
+
+**验收**　Scout 能发现并校验新官方入口/API，自动过滤已退市域名和重复域名，晋升后写入 `sources.yaml` 并生成幂等工单；`STRATEGIES.md` 中的历史教训真实进入 `TopicEngineer` 补丁生成提示词。
+
 ## 联调顺序
 
-先用 ARC 同编号双入口和合规规则同页多条验证 A1，再用奖学金字段缺失和 404 验证 A2，最后用来源冲突验证 A3。ArgusBench 按全量样本报告完整交付率、可定位原件比例、误合并和静默丢失数。World 单独评估语义准确率及状态回放。以上均为待建测试，禁止以当前样本数替代金标。
+先用 ARC 同编号双入口和合规规则同页多条验证 A1，再用奖学金字段缺失和 404 验证 A2，再用来源冲突验证 A3，随后按 A4（订阅过滤 + 遥测退避）→ A5（信源评分 + 自动退市替补）→ A6（主动探源 + 策略记忆回灌）完成自适应闭环验收。ArgusBench 按全量样本报告完整交付率、可定位原件比例、误合并和静默丢失数。World 单独评估语义准确率及状态回放。

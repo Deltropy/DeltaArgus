@@ -24,6 +24,7 @@ from argus.contracts import (
     TopicConfig,
 )
 from argus.fast_loop.downgrade import DowngradeScanReport, run_downgrade_scan
+from argus.fast_loop.health import classify_failure_cause
 from argus.fast_loop.runner import FastLoopRunSummary, load_topic_config, run_topic_fast_loop
 from argus.fast_loop.scheduler import (
     TopicRunOutcome,
@@ -33,6 +34,7 @@ from argus.fast_loop.scheduler import (
 from argus.routing.http_client import GuardedHttpClient
 from argus.slow_loop.gap_governance import GapGovernanceGuard
 from argus.slow_loop.mailbox import TicketMailbox
+from argus.slow_loop.memory_curator import promote_to_strategies
 
 logger = logging.getLogger(__name__)
 
@@ -350,11 +352,18 @@ async def run_daemon_tick(
 
     for cfg in active:
         async with db.execute(
-            "SELECT last_fetch_at FROM topic_state WHERE topic_id=?",
+            "SELECT last_fetch_at, next_allowed_fetch_at FROM topic_state WHERE topic_id=?",
             (cfg.topic_id,),
         ) as cur:
             row = await cur.fetchone()
         last_fetch: datetime | None = None
+        if row is not None and row["next_allowed_fetch_at"]:
+            try:
+                backoff_until = datetime.fromisoformat(str(row["next_allowed_fetch_at"]))
+                if ts < backoff_until:
+                    continue
+            except ValueError:
+                pass
         if row is not None and row["last_fetch_at"]:
             try:
                 last_fetch = datetime.fromisoformat(str(row["last_fetch_at"]))
@@ -388,19 +397,7 @@ async def run_daemon_tick(
                 err_msg = "; ".join(summary.verification.violations)
         except Exception as exc:  # noqa: BLE001
             err_msg = str(exc)[:500]
-            schema_drift = True
-            await db.execute(
-                """
-                INSERT INTO topic_state (topic_id, last_fetch_at, fail_count, last_error)
-                VALUES (?, ?, 1, ?)
-                ON CONFLICT(topic_id) DO UPDATE SET
-                    last_fetch_at=excluded.last_fetch_at,
-                    fail_count=topic_state.fail_count + 1,
-                    last_error=excluded.last_error
-                """,
-                (tid, ts.isoformat(), err_msg),
-            )
-            await db.commit()
+            schema_drift = classify_failure_cause(exc) == "source"
 
         heal_tid = await _evaluate_and_enqueue_heal(
             db=db,
@@ -708,6 +705,7 @@ class ArgusDaemon:
                 )
                 if should_downgrade:
                     self._last_downgrade_at = now
+                    promote_to_strategies(self._workspace_root, dry_run=False)
                 try:
                     await asyncio.wait_for(stopper.wait(), timeout=self._poll_interval_sec)
                 except TimeoutError:

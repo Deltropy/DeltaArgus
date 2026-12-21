@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from collections.abc import Callable, Sequence
@@ -120,6 +121,7 @@ class GuardedHttpClient:
         cffi_session_factory: Callable[[str], Any] | None = None,
         cache_store: HttpCacheStore | None = None,
         transparent_304_cache: bool = False,
+        max_concurrency_per_origin: int = 8,
     ) -> None:
         self._timeout_sec = timeout_sec
         self._max_bytes = max_bytes
@@ -133,11 +135,20 @@ class GuardedHttpClient:
         self._cffi_session_factory = cffi_session_factory
         self._cache_store = cache_store
         self._transparent_304_cache = transparent_304_cache
+        self._max_concurrency_per_origin = max(1, max_concurrency_per_origin)
+        self._origin_semaphores: dict[str, asyncio.Semaphore] = {}
         self.upstream_records: list[dict[str, Any]] = []
         self.requests_total: int = 0
         self.not_modified_hits: int = 0
         self.captured_responses: list[CapturedRawResponse] = []
         self.observed_statuses: list[int] = []
+
+    def _semaphore_for_origin(self, origin: str) -> asyncio.Semaphore:
+        sem = self._origin_semaphores.get(origin)
+        if sem is None:
+            sem = asyncio.Semaphore(self._max_concurrency_per_origin)
+            self._origin_semaphores[origin] = sem
+        return sem
 
     def reset_stats(self) -> None:
         self.requests_total = 0
@@ -166,6 +177,7 @@ class GuardedHttpClient:
             cffi_session_factory=self._cffi_session_factory,
             cache_store=cache_store,
             transparent_304_cache=transparent_304_cache,
+            max_concurrency_per_origin=self._max_concurrency_per_origin,
         )
         cloned.upstream_records = list(self.upstream_records)
         return cloned
@@ -297,25 +309,27 @@ class GuardedHttpClient:
         use_cffi = bool(effective_impersonate) and (
             self._cffi_session_factory is not None or self._transport is None
         )
-        if use_cffi:
-            resp = await self._get_via_curl_cffi(
-                url=url,
-                req_headers=req_headers,
-                effective_cache=effective_cache,
-                origin_bound=origin_bound,
-                initial_origin=initial_origin,
-                has_proxy=has_proxy,
-                impersonate=str(effective_impersonate),
-            )
-        else:
-            resp = await self._get_via_httpx(
-                url=url,
-                req_headers=req_headers,
-                effective_cache=effective_cache,
-                origin_bound=origin_bound,
-                initial_origin=initial_origin,
-                has_proxy=has_proxy,
-            )
+        origin_key = f"{initial_origin[0]}://{initial_origin[1]}".lower()
+        async with self._semaphore_for_origin(origin_key):
+            if use_cffi:
+                resp = await self._get_via_curl_cffi(
+                    url=url,
+                    req_headers=req_headers,
+                    effective_cache=effective_cache,
+                    origin_bound=origin_bound,
+                    initial_origin=initial_origin,
+                    has_proxy=has_proxy,
+                    impersonate=str(effective_impersonate),
+                )
+            else:
+                resp = await self._get_via_httpx(
+                    url=url,
+                    req_headers=req_headers,
+                    effective_cache=effective_cache,
+                    origin_bound=origin_bound,
+                    initial_origin=initial_origin,
+                    has_proxy=has_proxy,
+                )
 
         self.requests_total += 1
         self.observed_statuses.append(resp.status_code)

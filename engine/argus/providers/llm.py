@@ -5,11 +5,13 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 
 from argus.contracts import AcquisitionTier, TicketEnvelope, TopicConfig
 from argus.routing.probe import ProbeOutcome
+from argus.slow_loop.memory_curator import load_relevant_strategies
 from argus.slow_loop.topic_engineer import PatchProposal
 from argus.storage.receipts import (
     CallOutcome,
@@ -189,8 +191,14 @@ class OpenAICompatLLM:
 class LLMPatchGenerator:
     """Implements TopicEngineer's PatchGenerator protocol using OpenAICompatLLM."""
 
-    def __init__(self, llm: OpenAICompatLLM) -> None:
+    def __init__(
+        self,
+        llm: OpenAICompatLLM,
+        *,
+        workspace_root: Path | None = None,
+    ) -> None:
         self._llm = llm
+        self._workspace_root = workspace_root
 
     async def generate_patch(
         self,
@@ -222,6 +230,14 @@ class LLMPatchGenerator:
             else "None"
         )
         extend_note = str(ticket.payload.get("instruction") or "") if ticket.payload else ""
+        strategy_lessons = (
+            load_relevant_strategies(self._workspace_root, topic.topic_id)
+            if self._workspace_root is not None
+            else []
+        )
+        strategy_block = (
+            "\n".join(f"- {s}" for s in strategy_lessons) if strategy_lessons else "None"
+        )
 
         user_prompt = (
             f"Ticket: {ticket.type.value} for topic `{topic.topic_id}` ({topic.name}, role={topic.role})\n"
@@ -229,6 +245,7 @@ class LLMPatchGenerator:
             f"Scope: {topic.scope}\n"
             f"Upstream 2-hop context: {upstream_note}\n"
             f"Disqualifiers / negative rules:\n{disq_block}\n"
+            f"Operational lessons from STRATEGIES.md (avoid repeating these errors):\n{strategy_block}\n"
             + (f"Extension / tuning instruction:\n{extend_note}\n" if extend_note else "")
             + f"Minimum sample count: {topic.min_sample_count}\n"
             f"Required Schema:\n{schema_lines}\n\n"

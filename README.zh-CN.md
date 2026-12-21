@@ -201,6 +201,10 @@ uv run python -m argus dispatch-signal \
 # 定期巡检 L2/L3 Topic 是否可降维至 L0a/L0b（遵守 RECIPES.md 30 天冷却期）
 uv run python -m argus downgrade-scan --dry-run
 
+# 查看动态信源评分、自动退市检查与主动新信源侦察晋升
+uv run python -m argus source-scores --retire-check
+uv run python -m argus scout-sources --promote
+
 # 查看挂起工单并在人工解决登录墙/验证码后一键恢复执行
 uv run python -m argus list-tickets --status suspended
 uv run python -m argus resume-ticket <ticket_id> --note "已完成本地登录" --execute

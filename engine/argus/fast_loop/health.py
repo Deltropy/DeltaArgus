@@ -5,8 +5,11 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from statistics import median
+from typing import Literal
+
+import aiosqlite
 
 from argus.contracts import (
     SourceProblemKind,
@@ -15,6 +18,11 @@ from argus.contracts import (
     TicketRequester,
     TicketType,
 )
+from argus.storage.receipts import BudgetExceededError, ProviderRejectedError
+
+FailureCause = Literal["budget", "provider", "source"]
+BUDGET_COOLDOWN_MINUTES = 15
+MAX_SOURCE_BACKOFF_MINUTES = 360
 
 RHYTHM_WINDOW_DAYS = 90
 RHYTHM_MIN_DAYS = 4
@@ -147,4 +155,121 @@ def build_heal_ticket(
             "median_gap_days": snap.rhythm.median_gap_days,
             "strict_contract_lock": True,
         },
+    )
+
+
+def classify_failure_cause(exc: BaseException) -> FailureCause:
+    """3-way failure attribution separating budget/provider hiccups from genuine source breakage."""
+    if isinstance(exc, BudgetExceededError):
+        return "budget"
+    if isinstance(exc, ProviderRejectedError):
+        if exc.spending_refused or exc.status_code == 402:
+            return "budget"
+        if exc.retryable or (exc.status_code is not None and exc.status_code >= 500):
+            return "provider"
+    msg = str(exc).lower()
+    if "402" in msg or "budget" in msg or "out of credits" in msg or "provider_stop" in msg:
+        return "budget"
+    if "503" in msg and ("firecrawl" in msg or "jina" in msg or "tavily" in msg):
+        return "provider"
+    return "source"
+
+
+def compute_backoff_until(
+    cause: FailureCause,
+    fail_count: int,
+    *,
+    now: datetime,
+) -> datetime | None:
+    """Compute next allowed fetch time: budget=15m, provider=None, source=exp backoff capped at 6h."""
+    if cause == "budget":
+        return now + timedelta(minutes=BUDGET_COOLDOWN_MINUTES)
+    if cause == "provider":
+        return None
+    step = max(0, fail_count - 1)
+    minutes = min(MAX_SOURCE_BACKOFF_MINUTES, 15 * (2**step))
+    return now + timedelta(minutes=minutes)
+
+
+async def record_topic_run_log(
+    db: aiosqlite.Connection,
+    *,
+    topic_id: str,
+    started_at: datetime,
+    status: Literal["ok", "failed", "budget", "provider"],
+    fetched_count: int = 0,
+    created_count: int = 0,
+    updated_count: int = 0,
+    error: str | None = None,
+) -> None:
+    """Persist per-run telemetry into SQLite `topic_run_logs` for 7-day health & instability triage."""
+    await db.execute(
+        """
+        INSERT INTO topic_run_logs
+            (topic_id, started_at, status, fetched_count, created_count, updated_count, error)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            topic_id,
+            started_at.isoformat(),
+            status,
+            fetched_count,
+            created_count,
+            updated_count,
+            error[:500] if error else None,
+        ),
+    )
+    await db.commit()
+
+
+@dataclass(frozen=True)
+class HealthWindow7d:
+    runs_7d: int
+    zero_item_ok_runs_7d: int
+    noisy_revision_items_7d: int
+
+
+async def query_health_window_7d(
+    db: aiosqlite.Connection,
+    topic_id: str,
+    *,
+    now: datetime | None = None,
+) -> HealthWindow7d:
+    """Query real 7-day run telemetry and repeated-revision noise counts from SQLite."""
+    ts = now or datetime.now(UTC)
+    cutoff_iso = (ts - timedelta(days=7)).isoformat()
+
+    async with db.execute(
+        """
+        SELECT
+            COUNT(*) AS total_runs,
+            SUM(CASE WHEN status = 'ok' AND fetched_count = 0 THEN 1 ELSE 0 END) AS zero_ok_runs
+        FROM topic_run_logs
+        WHERE topic_id = ? AND started_at >= ? AND status IN ('ok', 'failed')
+        """,
+        (topic_id, cutoff_iso),
+    ) as cur:
+        run_row = await cur.fetchone()
+    runs_7d = int(run_row["total_runs"]) if run_row and run_row["total_runs"] else 0
+    zero_ok = int(run_row["zero_ok_runs"]) if run_row and run_row["zero_ok_runs"] else 0
+
+    async with db.execute(
+        """
+        SELECT COALESCE(MAX(rev_cnt), 0) AS max_revisions
+        FROM (
+            SELECT COUNT(*) AS rev_cnt
+            FROM stream_outbox
+            WHERE topic_id = ? AND created_at >= ?
+            GROUP BY item_key
+        )
+        """,
+        (topic_id, cutoff_iso),
+    ) as cur:
+        rev_row = await cur.fetchone()
+    noisy_items = int(rev_row["max_revisions"]) if rev_row and rev_row["max_revisions"] else 0
+
+    return HealthWindow7d(
+        runs_7d=runs_7d,
+        zero_item_ok_runs_7d=zero_ok,
+        noisy_revision_items_7d=noisy_items,
     )

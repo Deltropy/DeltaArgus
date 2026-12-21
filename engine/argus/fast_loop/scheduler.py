@@ -15,10 +15,14 @@ from argus.fast_loop.health import (
     OutputEventStamp,
     TopicHealthSnapshot,
     build_heal_ticket,
+    classify_failure_cause,
     compute_source_rhythm,
+    query_health_window_7d,
 )
 from argus.fast_loop.runner import FastLoopRunSummary, load_topic_config, run_topic_fast_loop
 from argus.routing.http_client import GuardedHttpClient
+from argus.routing.source_scoring import SourceLifecycleManager, retire_dead_topic_if_needed
+from argus.routing.sources import SourceRegistry
 from argus.slow_loop.mailbox import TicketMailbox
 
 
@@ -131,12 +135,13 @@ async def _evaluate_and_enqueue_heal(
 
     stamps = _load_stream_stamps(streams_root, topic_id)
     rhythm = compute_source_rhythm(stamps, today=now.date())
+    win7 = await query_health_window_7d(db, topic_id, now=now)
     snap = TopicHealthSnapshot(
         topic_id=topic_id,
         consecutive_source_failures=fail_count,
-        runs_7d=0,
-        zero_item_ok_runs_7d=0,
-        noisy_revision_items_7d=0,
+        runs_7d=win7.runs_7d,
+        zero_item_ok_runs_7d=win7.zero_item_ok_runs_7d,
+        noisy_revision_items_7d=win7.noisy_revision_items_7d,
         schema_drift_detected=schema_drift,
         last_error=err,
         rhythm=rhythm,
@@ -156,13 +161,16 @@ async def run_all_active_topics(
     http_client: GuardedHttpClient | None = None,
     mailbox: TicketMailbox | None = None,
     engineer: Any | None = None,
+    scout: Any | None = None,
     auto_heal: bool = False,
     now: datetime | None = None,
 ) -> BatchRunReport:
-    """Execute all active Topics in Hop-1 -> Hop-2 topological order with optional TOPIC_HEAL loop."""
+    """Execute all active Topics in Hop-1 -> Hop-2 topological order with health triage, heal, and retirement."""
     ts = now or datetime.now(UTC)
     topics = topological_active_topics(workspace_root)
     client = http_client or GuardedHttpClient()
+    source_registry = SourceRegistry.load(workspace_root / "registry" / "sources.yaml")
+    lifecycle = SourceLifecycleManager(db)
 
     outcomes: list[TopicRunOutcome] = []
     heal_tickets: list[str] = []
@@ -172,6 +180,7 @@ async def run_all_active_topics(
 
     for cfg in topics:
         tid = cfg.topic_id
+        source_domain = str(cfg.scope.get("source_domain") or tid)
         summary: FastLoopRunSummary | None = None
         err_msg: str | None = None
         schema_drift = False
@@ -187,21 +196,10 @@ async def run_all_active_topics(
             if not summary.verification.passed:
                 schema_drift = True
                 err_msg = "; ".join(summary.verification.violations)
-        except Exception as exc:  # noqa: BLE001 - isolate topic failure and feed into health monitor
+        except Exception as exc:  # noqa: BLE001 - isolate topic failure and feed into 3-way health monitor
             err_msg = str(exc)[:500]
-            schema_drift = True
-            await db.execute(
-                """
-                INSERT INTO topic_state (topic_id, last_fetch_at, fail_count, last_error)
-                VALUES (?, ?, 1, ?)
-                ON CONFLICT(topic_id) DO UPDATE SET
-                    last_fetch_at=excluded.last_fetch_at,
-                    fail_count=topic_state.fail_count + 1,
-                    last_error=excluded.last_error
-                """,
-                (tid, ts.isoformat(), err_msg),
-            )
-            await db.commit()
+            cause = classify_failure_cause(exc)
+            schema_drift = cause == "source"
 
         heal_tid = await _evaluate_and_enqueue_heal(
             db=db,
@@ -221,9 +219,32 @@ async def run_all_active_topics(
             if claimed is not None:
                 receipt, cp = await engineer.execute_ticket(claimed.envelope, checkpoint=claimed.checkpoint)
                 await mailbox.settle(receipt, checkpoint=cp)
-                if receipt.outcome == TicketOutcome.READY:
+                healed_ok = receipt.outcome == TicketOutcome.READY
+                card = await lifecycle.record_heal_outcome(
+                    source_id=source_domain,
+                    registry=source_registry,
+                    healed=healed_ok,
+                    now=ts,
+                    sync_registry=True,
+                )
+                if healed_ok:
                     healed_ver = receipt.new_version
                     healed_topics.append(tid)
+                elif card.lifecycle_status == "retired":
+                    retired = retire_dead_topic_if_needed(
+                        workspace_root=workspace_root,
+                        topic_id=tid,
+                        scorecard=card,
+                        registry=source_registry,
+                        now=ts,
+                    )
+                    if retired and scout is not None:
+                        await scout.scout_for_topic(
+                            cfg,
+                            promote=True,
+                            replace_retired_source=source_domain,
+                            now=ts,
+                        )
 
         if summary is not None and summary.verification.passed:
             succeeded += 1

@@ -35,7 +35,7 @@ def load_all_subscriptions(workspace_root: Path) -> list[ProjectSubscriptions]:
 
 
 def matches_filter(payload: dict[str, Any], filter_expr: dict[str, Any]) -> bool:
-    """Deterministic edge filter matching exact fields or case-insensitive keyword/list rules."""
+    """Deterministic edge filter supporting keywords, exclude_keywords, numeric bounds, and exact/list fields."""
     if not filter_expr:
         return True
 
@@ -43,9 +43,28 @@ def matches_filter(payload: dict[str, Any], filter_expr: dict[str, Any]) -> bool
     for key, expected in filter_expr.items():
         if key == "keywords":
             kws = [str(k).lower() for k in expected] if isinstance(expected, list) else [str(expected).lower()]
-            if not any(kw in payload_text for kw in kws):
+            kws = [k for k in kws if k.strip()]
+            if kws and not any(kw in payload_text for kw in kws):
                 return False
             continue
+
+        if key == "exclude_keywords":
+            ex_kws = [str(k).lower() for k in expected] if isinstance(expected, list) else [str(expected).lower()]
+            ex_kws = [k for k in ex_kws if k.strip()]
+            if ex_kws and any(kw in payload_text for kw in ex_kws):
+                return False
+            continue
+
+        if key.startswith(("min_", "max_")) and isinstance(expected, (int, float)) and not isinstance(expected, bool):
+            target_field = key[4:]
+            actual_num = payload.get(target_field)
+            if isinstance(actual_num, (int, float)) and not isinstance(actual_num, bool):
+                if key.startswith("min_") and float(actual_num) < float(expected):
+                    return False
+                if key.startswith("max_") and float(actual_num) > float(expected):
+                    return False
+                continue
+            return False
 
         actual = payload.get(key)
         if actual is None:

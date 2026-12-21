@@ -99,3 +99,34 @@ def promote_to_strategies(
             existing = existing.rstrip() + "\n"
         strategies_path.write_text(existing + "\n".join(added_lines) + "\n", encoding="utf-8")
     return promoted
+
+
+def load_relevant_strategies(
+    workspace_root: Path,
+    topic_id: str,
+    *,
+    max_items: int = 8,
+) -> list[str]:
+    """Read promoted operational lessons from STRATEGIES.md relevant to `topic_id` (or global rules)."""
+    strategies_path = workspace_root / "memory" / "STRATEGIES.md"
+    if not strategies_path.exists():
+        return []
+
+    topic_specific: list[str] = []
+    global_rules: list[str] = []
+    topic_marker = f":{topic_id}]"
+
+    for raw_line in strategies_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line.startswith("- "):
+            continue
+        body = line[2:].strip()
+        if not body:
+            continue
+        if topic_marker in body:
+            topic_specific.append(body)
+        elif not re.match(r"^\[(?:FAIL|SUSPEND|DOWNGRADE_BLOCKED):[^\]]+\]", body):
+            global_rules.append(body)
+
+    combined = topic_specific + global_rules
+    return combined[:max_items]

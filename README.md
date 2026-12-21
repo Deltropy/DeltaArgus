@@ -201,6 +201,10 @@ uv run python -m argus dispatch-signal \
 # Scan active L2/L3 topics for L0a/L0b downgrade viability (respects RECIPES.md 30-day cooldown)
 uv run python -m argus downgrade-scan --dry-run
 
+# Audit dynamic source scorecards, retire dead sources, and proactively scout new/replacement sources
+uv run python -m argus source-scores --retire-check
+uv run python -m argus scout-sources --promote
+
 # Inspect suspended human-in-the-loop tickets and resume after login/CAPTCHA resolution
 uv run python -m argus list-tickets --status suspended
 uv run python -m argus resume-ticket <ticket_id> --note "Local Chrome authenticated" --execute

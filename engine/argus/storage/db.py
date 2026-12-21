@@ -64,7 +64,8 @@ CREATE TABLE IF NOT EXISTS topic_state (
     fail_count INTEGER NOT NULL DEFAULT 0,
     last_error TEXT,
     etag TEXT,
-    last_modified TEXT
+    last_modified TEXT,
+    next_allowed_fetch_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS snapshot_index (
@@ -206,22 +207,63 @@ CREATE TABLE IF NOT EXISTS gap_governance (
     last_outcome TEXT,
     no_progress_streak INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS source_metrics (
+    source_id TEXT PRIMARY KEY,
+    lifecycle_status TEXT NOT NULL DEFAULT 'active'
+        CHECK (lifecycle_status IN ('active', 'degraded', 'quarantined', 'retired')),
+    total_runs_30d INTEGER NOT NULL DEFAULT 0,
+    ok_runs_30d INTEGER NOT NULL DEFAULT 0,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    consecutive_successes INTEGER NOT NULL DEFAULT 0,
+    heal_failures INTEGER NOT NULL DEFAULT 0,
+    avg_fill_rate REAL NOT NULL DEFAULT 1.0,
+    verifiable_ratio REAL NOT NULL DEFAULT 1.0,
+    noisy_ratio REAL NOT NULL DEFAULT 0.0,
+    score REAL NOT NULL DEFAULT 0.75,
+    status_reason TEXT,
+    quarantined_until TEXT,
+    retired_at TEXT,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS source_candidates (
+    candidate_id TEXT PRIMARY KEY,
+    topic_id TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    url TEXT NOT NULL,
+    title TEXT,
+    snippet TEXT,
+    discovered_via TEXT NOT NULL,
+    l0_probe_ok INTEGER NOT NULL DEFAULT 0,
+    recommended_tier TEXT,
+    initial_score REAL NOT NULL DEFAULT 0.0,
+    status TEXT NOT NULL DEFAULT 'discovered'
+        CHECK (status IN ('discovered', 'verified', 'promoted', 'rejected')),
+    discovered_at TEXT NOT NULL,
+    promoted_at TEXT,
+    UNIQUE(topic_id, url)
+);
 """
 
 
-async def _ensure_snapshot_index_columns(conn: aiosqlite.Connection) -> None:
-    """Safely add V2 revision-chain columns to pre-existing SQLite databases."""
+async def _ensure_schema_migrations(conn: aiosqlite.Connection) -> None:
+    """Safely add additive V2/A4 columns to pre-existing SQLite databases."""
     async with conn.execute("PRAGMA table_info(snapshot_index)") as cur:
-        cols = {str(row["name"]) for row in await cur.fetchall()}
-    migrations = (
+        snap_cols = {str(row["name"]) for row in await cur.fetchall()}
+    for col_name, col_def in (
         ("revision", "INTEGER NOT NULL DEFAULT 1"),
         ("last_event_id", "TEXT"),
         ("identity_kind", "TEXT NOT NULL DEFAULT 'stable'"),
         ("last_seen_run_id", "TEXT"),
-    )
-    for col_name, col_def in migrations:
-        if col_name not in cols:
+    ):
+        if col_name not in snap_cols:
             await conn.execute(f"ALTER TABLE snapshot_index ADD COLUMN {col_name} {col_def}")
+
+    async with conn.execute("PRAGMA table_info(topic_state)") as cur:
+        ts_cols = {str(row["name"]) for row in await cur.fetchall()}
+    if "next_allowed_fetch_at" not in ts_cols:
+        await conn.execute("ALTER TABLE topic_state ADD COLUMN next_allowed_fetch_at TEXT")
 
 
 async def open_db(db_path: Path) -> aiosqlite.Connection:
@@ -233,6 +275,6 @@ async def open_db(db_path: Path) -> aiosqlite.Connection:
     await conn.execute("PRAGMA foreign_keys=ON;")
     await conn.execute("PRAGMA busy_timeout=5000;")
     await conn.executescript(SCHEMA_SQL)
-    await _ensure_snapshot_index_columns(conn)
+    await _ensure_schema_migrations(conn)
     await conn.commit()
     return conn
