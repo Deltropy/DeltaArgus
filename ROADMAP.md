@@ -74,6 +74,17 @@ Argus 交付能复核的观测。World 负责跨来源实体归一、时间解�
 
 **验收**　Scout 能发现并校验新官方入口/API，自动过滤已退市域名和重复域名，晋升后写入 `sources.yaml` 并生成幂等工单；`STRATEGIES.md` 中的历史教训真实进入 `TopicEngineer` 补丁生成提示词。
 
+## A7 · P1 · 全链路闭环：自治换源、守护进程自演化与跨子系统生命周期协同
+
+对 A4–A6 跨模块联调做二次审查后，发现 4 处尚未彻底打通的链路断点，须在 A7 收口：
+
+- [x] **Scout → TopicEngineer → LiveProbeBackend 自治换源热切闭环**：`TopicEngineer` 执行携带 `candidate_url` / `candidate_domain` / `replaced_source` 的 `TOPIC_EXTEND` 工单时，向 `LiveProbeBackend` 透传候选 URL 覆盖已失效的旧 `seed_url`，在 `VERIFY` 通过后于 `COMMIT` 阶段同步将 `topic.yaml` 的 `scope.seed_url` / `scope.source_domain` / `scope.candidate_urls` 热切换至新源并将被暂停 Topic 重新置为 `active`（不改动 `required_schema` 契约锁），同时在 `RECIPES.md` 记录新域名配方。
+- [x] **守护进程与批调度全闭环**：`run_daemon_tick()` 补齐与 `scheduler.py` 对齐的 `record_heal_outcome` → 退市暂停 → 替补源侦察链路；`ArgusDaemon` 增加低频周期性 `SourceScout` 巡检；`scheduler.py` (`run_all_active_topics`) 支持 `respect_backoff=True`（跳过退避窗口内异常源，CLI 提供 `--force` 覆写），并在 `cli.py` 为 `run-all` / `daemon` 注入 `SourceScout`；`SignalWebhookServer` 新增只读观测端点 `GET /v1/sources/scores`、`GET /v1/candidates` 并将 `/health` 服务名统一为 `argus`。
+- [x] **跨子系统生命周期感知（ProjectArchitect + Ranking）**：`ProjectArchitect` 在 Stage 2 Recon 中读取 `sources.yaml`，自动排除 `retired` 域名并在证据摘要中标注已知信源分与降级警告，避免新项目再次选中已退市信源；`ranking.py` 为 `EvidenceCandidate` 引入 `lifecycle_status`（`retired`/`quarantined` 不得压过 `active` 信源）与动态 `source_score` 排序融合。
+- [x] **端到端自治验收测试**：覆盖「源站彻底失效 → 退市暂停 → Scout 发现替补源 → TopicEngineer 探测替补 URL + 沙盒验证 + 热切 `topic.yaml` 复活 Topic」、Daemon 周期巡检与 `/v1/sources/scores` HTTP 观测、以及 Architect 排雷与 Ranking 生命周期保护。
+
+**验收**　失效源退市后无需人工改 `topic.yaml`，经替补侦察与工单执行即可端到端自动切至新源恢复 `active`；新项目规划绝不再推荐已 `retired` 域名；Webhook 可直接查询实时信源评分卡与候选池。
+
 ## 联调顺序
 
 先用 ARC 同编号双入口和合规规则同页多条验证 A1，再用奖学金字段缺失和 404 验证 A2，再用来源冲突验证 A3，随后按 A4（订阅过滤 + 遥测退避）→ A5（信源评分 + 自动退市替补）→ A6（主动探源 + 策略记忆回灌）完成自适应闭环验收。ArgusBench 按全量样本报告完整交付率、可定位原件比例、误合并和静默丢失数。World 单独评估语义准确率及状态回放。

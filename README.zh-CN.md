@@ -184,14 +184,15 @@ uv run python -m argus extend-topic <topic_id> "补充过滤或富化规则"
 
 # 5. 快循环：独立子进程沙盒 + HTTP 304 + V2 Outbox & 原件溯源落盘
 uv run python -m argus run-topic <topic_id>
-uv run python -m argus run-all --auto-heal
+uv run python -m argus run-all --auto-heal          # 默认遵守失败退避窗口（--force 可强制覆盖）
 ```
 
 ### 常用运维与集成命令
 
 ```bash
-# 常驻 Cron 调度 + 本地异步信号 Webhook（默认 127.0.0.1:8787）
-uv run python -m argus daemon --webhook-port 8787
+# 常驻 Cron 调度 + 周期性 SourceScout 巡检 + 本地异步 HTTP Webhook（默认 127.0.0.1:8787）
+# 提供：GET /health、GET /v1/tickets、GET /v1/sources/scores、GET /v1/candidates、POST /v1/signals
+uv run python -m argus daemon --webhook-port 8787 --auto-heal --scout-interval-hours 24
 
 # 注入外部信号（DeltaWorld 知识缺口 / DeltaCassandra VoI / Webhook）
 uv run python -m argus dispatch-signal \
@@ -225,7 +226,7 @@ uv run ruff check && uv run mypy engine && uv run pytest -q
 
 | 文档 / 资产 | 说明 |
 | :--- | :--- |
-| [ROADMAP.md](ROADMAP.md) | Argus → World 出站契约演进（A1 / A2 / A3）与联调验收清单 |
+| [ROADMAP.md](ROADMAP.md) | Argus 自适应演进路线图（A1–A7）与验收清单 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 工程技术规格、架构决策记录（ADRs）与安全护栏 |
 | [docs/ECOSYSTEM_CONTRACTS.md](docs/ECOSYSTEM_CONTRACTS.md) | Argus ↔ World ↔ Decision 三层生态边界契约备忘 |
 | [docs/schemas/snapshot_event.v2.schema.json](docs/schemas/snapshot_event.v2.schema.json) | V2 `SnapshotEvent` 标准 JSON Schema（兼容 [V1 Schema](docs/schemas/snapshot_event.v1.schema.json)） |

@@ -30,6 +30,7 @@ from argus.contracts import (
 from argus.providers.llm import OpenAICompatLLM
 from argus.providers.router import SearchBackend
 from argus.providers.search import SearchHit
+from argus.routing.sources import SourceRegistry
 from argus.slow_loop.mailbox import TicketMailbox
 from argus.storage.receipts import ProviderRejectedError
 
@@ -239,7 +240,12 @@ class ReconDossier:
     def total_hits(self) -> int:
         return sum(len(item.hits) for item in self.items)
 
-    def to_prompt_block(self, *, max_chars: int = 16000) -> str:
+    def to_prompt_block(
+        self,
+        *,
+        max_chars: int = 16000,
+        source_registry: SourceRegistry | None = None,
+    ) -> str:
         if not self.items:
             return "(Live L1 recon unavailable; rely on Stage 1 hypotheses and leave verified_seed_urls empty.)"
         lines: list[str] = []
@@ -252,8 +258,17 @@ class ReconDossier:
             for h in item.hits[:4]:
                 dup_tag = " [seen]" if h.url in seen_urls else ""
                 seen_urls.add(h.url)
+                reg_tag = ""
+                if source_registry is not None:
+                    host = (urlsplit(h.url).hostname or "").lower()
+                    if host:
+                        ent = source_registry.resolve(host)
+                        if ent.tier != "unknown" or ent.lifecycle_status != "active":
+                            sc = f", score={ent.score:.2f}" if ent.score is not None else ""
+                            warn = " — caution" if ent.lifecycle_status in ("degraded", "quarantined") else ""
+                            reg_tag = f" [registry: {ent.tier}, status={ent.lifecycle_status}{sc}{warn}]"
                 snippet = re.sub(r"\s+", " ", h.snippet).strip()[:280]
-                lines.append(f"- URL: {h.url}{dup_tag}")
+                lines.append(f"- URL: {h.url}{dup_tag}{reg_tag}")
                 lines.append(f"  Title: {h.title[:140]}")
                 if snippet:
                     lines.append(f"  Snippet: {snippet}")
@@ -596,6 +611,18 @@ class ProjectArchitect:
         )
         return DivergencePlan.model_validate(raw), cost
 
+    def _load_source_registry(self) -> SourceRegistry:
+        return SourceRegistry.load(self._workspace_root / "registry" / "sources.yaml")
+
+    @staticmethod
+    def _is_retired_url(url: str, retired_domains: set[str]) -> bool:
+        if not retired_domains:
+            return False
+        host = (urlsplit(url).hostname or "").lower()
+        if not host:
+            return False
+        return host in retired_domains or host.removeprefix("www.") in retired_domains
+
     async def run_live_recon(
         self,
         plan: DivergencePlan,
@@ -606,6 +633,9 @@ class ProjectArchitect:
         """Stage 2: Execute targeted L1 searches across all 4 axes + entity portals + automatic Open-API probing."""
         if self._tavily is None:
             return ReconDossier(items=[])
+        registry = self._load_source_registry()
+        retired_doms = registry.retired_domains()
+        excluded_domains = sorted(set(_LOW_QUALITY_DOMAINS) | retired_doms)
 
         scheduled: list[tuple[ReconAxis, str, list[str]]] = []
         seen_q: set[str] = set()
@@ -647,14 +677,15 @@ class ProjectArchitect:
                 query,
                 max_results=4,
                 include_domains=include_domains or None,
-                exclude_domains=_LOW_QUALITY_DOMAINS,
+                exclude_domains=excluded_domains,
             )
             if not hits and include_domains:
                 hits = await self._tavily.search(
                     query,
                     max_results=4,
-                    exclude_domains=_LOW_QUALITY_DOMAINS,
+                    exclude_domains=excluded_domains,
                 )
+            hits = [h for h in hits if not self._is_retired_url(h.url, retired_doms)]
             items.append(ReconEvidenceItem(axis=axis, query=query, hits=hits))
 
         # Stage 2b: Automatic Open-API discovery on top discovered registry/portal domains
@@ -682,8 +713,9 @@ class ProjectArchitect:
                     api_query,
                     max_results=3,
                     include_domains=[dom],
-                    exclude_domains=_LOW_QUALITY_DOMAINS,
+                    exclude_domains=excluded_domains,
                 )
+                api_hits = [h for h in api_hits if not self._is_retired_url(h.url, retired_doms)]
                 if api_hits:
                     items.append(ReconEvidenceItem(axis="api_discovery", query=api_query, hits=api_hits))
 
@@ -698,8 +730,13 @@ class ProjectArchitect:
     ) -> tuple[ArchitectureBlueprint, float]:
         """Stage 3: Synthesize user goal + 4-axis hypotheses + live recon evidence into ArchitectureBlueprint."""
         catalog = _load_existing_topic_catalog(self._workspace_root)
+        registry = self._load_source_registry()
         plan_json = plan.model_dump_json(indent=2) if plan is not None else "{}"
-        recon_block = recon.to_prompt_block() if recon is not None else "(No recon dossier provided.)"
+        recon_block = (
+            recon.to_prompt_block(source_registry=registry)
+            if recon is not None
+            else "(No recon dossier provided.)"
+        )
 
         user_msg = (
             f"User Goal & Background:\n{user_goal.strip()}\n\n"
@@ -734,15 +771,19 @@ class ProjectArchitect:
         recon: ReconDossier | None = None,
     ) -> DiscoveredSource:
         """Combine verbatim recon-verified URLs with supplemental L1 Tavily discovery."""
+        registry = self._load_source_registry()
+        retired_doms = registry.retired_domains()
+        excluded_domains = sorted(set(_LOW_QUALITY_DOMAINS) | retired_doms)
         recon_urls = recon.all_urls() if recon is not None else set()
         recon_map = recon.hit_by_url() if recon is not None else {}
 
         seen_urls: set[str] = set()
         hits: list[SearchHit] = []
 
-        # 1. Accept ONLY verified_seed_urls that literally appeared in live <recon_evidence> (zero hallucination).
+        # 1. Accept ONLY verified_seed_urls that literally appeared in live <recon_evidence> (zero hallucination)
+        #    and are NOT retired in sources.yaml.
         for url in topic.verified_seed_urls:
-            if url in recon_urls and url not in seen_urls:
+            if url in recon_urls and url not in seen_urls and not self._is_retired_url(url, retired_doms):
                 seen_urls.add(url)
                 hits.append(recon_map[url])
 
@@ -754,10 +795,10 @@ class ProjectArchitect:
                     query,
                     max_results=5,
                     include_domains=include_domains or None,
-                    exclude_domains=_LOW_QUALITY_DOMAINS,
+                    exclude_domains=excluded_domains,
                 )
                 for h in found:
-                    if h.url and h.url not in seen_urls:
+                    if h.url and h.url not in seen_urls and not self._is_retired_url(h.url, retired_doms):
                         seen_urls.add(h.url)
                         hits.append(h)
 
@@ -765,10 +806,10 @@ class ProjectArchitect:
                 found = await self._tavily.search(
                     topic.search_queries[0],
                     max_results=5,
-                    exclude_domains=_LOW_QUALITY_DOMAINS,
+                    exclude_domains=excluded_domains,
                 )
                 for h in found:
-                    if h.url and h.url not in seen_urls:
+                    if h.url and h.url not in seen_urls and not self._is_retired_url(h.url, retired_doms):
                         seen_urls.add(h.url)
                         hits.append(h)
 
@@ -776,12 +817,26 @@ class ProjectArchitect:
             return DiscoveredSource(topic.topic_id, None, None, [])
 
         prefer_portals = topic.role in ("upstream_registry", "entity_enrichment")
-        # Preserve verbatim Stage-3 verified_seed_urls priority when they match authority, else rank by authority.
+        # Preserve verbatim Stage-3 verified_seed_urls priority when they match authority,
+        # while preferring active/high-score registered domains over degraded/quarantined ones.
         verified_set = {u for u in topic.verified_seed_urls if u in recon_urls}
+
+        def _health_rank(hit: SearchHit) -> tuple[int, float]:
+            host = (urlsplit(hit.url).hostname or "").lower()
+            if not host:
+                return (1, 0.5)
+            ent = registry.resolve(host)
+            status_order = {"active": 2, "degraded": 1, "quarantined": 0, "retired": -1}.get(
+                ent.lifecycle_status, 1
+            )
+            return (status_order, ent.score if ent.score is not None else 0.5)
+
         hits.sort(
             key=lambda h: (
+                _health_rank(h)[0],
                 1 if h.url in verified_set else 0,
                 *_score_hit_authority(h, topic.preferred_domains, prefer_portals=prefer_portals),
+                _health_rank(h)[1],
             ),
             reverse=True,
         )

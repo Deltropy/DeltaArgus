@@ -216,6 +216,25 @@ class TopicEngineer:
 
         gap_id_raw = ticket.payload.get("gap_id") if ticket.payload else None
         ticket_gap_id = str(gap_id_raw) if isinstance(gap_id_raw, str) and gap_id_raw.strip() else None
+        candidate_url_raw = ticket.payload.get("candidate_url") if ticket.payload else None
+        candidate_url = (
+            str(candidate_url_raw).strip()
+            if isinstance(candidate_url_raw, str) and candidate_url_raw.strip()
+            else None
+        )
+        candidate_dom_raw = ticket.payload.get("candidate_domain") if ticket.payload else None
+        candidate_domain = (
+            str(candidate_dom_raw).strip().lower()
+            if isinstance(candidate_dom_raw, str) and candidate_dom_raw.strip()
+            else ((urlsplit(candidate_url).hostname or "").lower() if candidate_url else None)
+        )
+        replaced_src_raw = ticket.payload.get("replaced_source") if ticket.payload else None
+        replaced_source = (
+            str(replaced_src_raw).strip().lower()
+            if isinstance(replaced_src_raw, str) and replaced_src_raw.strip()
+            else None
+        )
+        effective_domain = candidate_domain or _domain_of_topic(topic)
 
         def budget_exhausted() -> bool:
             return steps_used >= ticket.budget.max_steps or cost_usd >= ticket.budget.max_cost_usd
@@ -292,7 +311,7 @@ class TopicEngineer:
                         f"Topic {topic.topic_id} has empty required_schema.",
                         TicketPhase.DIAGNOSE,
                     )
-                domain = _domain_of_topic(topic)
+                domain = effective_domain
                 domain_recipe = lookup_recipe(self._workspace_root, domain)
                 in_downgrade_cooldown = is_in_downgrade_cooldown(domain_recipe)
                 is_downgrade_attempt = bool(ticket.payload.get("downgrade_attempt"))
@@ -334,6 +353,9 @@ class TopicEngineer:
                     "recipe_downgrade_feasible": domain_recipe.downgrade_feasible if domain_recipe else None,
                     "in_downgrade_cooldown": in_downgrade_cooldown,
                     "recipe_notes": domain_recipe.notes if domain_recipe else None,
+                    "candidate_url": candidate_url,
+                    "candidate_domain": candidate_domain,
+                    "replaced_source": replaced_source,
                 }
                 last_probe = await self._prober.probe(topic, target_tier=current_tier, context=probe_ctx)
                 cost_usd += max(0.0, last_probe.cost_usd)
@@ -480,6 +502,39 @@ class TopicEngineer:
                 raw_topic["active_tier"] = current_tier.value
                 raw_topic["entrypoint"] = fetcher_path.name
                 raw_topic["downgrade_feasible"] = downgrade_feasible
+                # A7: Hot-swap source_domain / seed_url when SourceScout replacement/extension succeeds.
+                if candidate_url:
+                    scope_obj = raw_topic.get("scope")
+                    if not isinstance(scope_obj, dict):
+                        scope_obj = {}
+                        raw_topic["scope"] = scope_obj
+                    prev_dom = str(scope_obj.get("source_domain") or "").strip().lower()
+                    scope_obj["seed_url"] = candidate_url
+                    if candidate_domain:
+                        scope_obj["source_domain"] = candidate_domain
+                    # Avoid stale retired api_endpoint shadowing the newly promoted seed_url.
+                    old_api = scope_obj.get("api_endpoint")
+                    if isinstance(old_api, str) and old_api.strip():
+                        old_api_host = (urlsplit(old_api).hostname or "").lower()
+                        if replaced_source and (
+                            old_api_host == replaced_source
+                            or old_api_host.removeprefix("www.") == replaced_source.removeprefix("www.")
+                        ):
+                            scope_obj.pop("api_endpoint", None)
+                    cand_urls = scope_obj.get("candidate_urls")
+                    if not isinstance(cand_urls, list):
+                        cand_urls = []
+                    if candidate_url not in cand_urls:
+                        cand_urls.insert(0, candidate_url)
+                    scope_obj["candidate_urls"] = cand_urls
+                    if replaced_source or (prev_dom and candidate_domain and prev_dom != candidate_domain):
+                        retired_list = scope_obj.get("retired_sources")
+                        if not isinstance(retired_list, list):
+                            retired_list = []
+                        retired_tag = replaced_source or prev_dom
+                        if retired_tag and retired_tag not in retired_list:
+                            retired_list.append(retired_tag)
+                        scope_obj["retired_sources"] = retired_list
                 # Re-validate via TopicConfig before writing.
                 TopicConfig.model_validate(raw_topic)
                 topic_yaml_path.write_text(
@@ -490,7 +545,7 @@ class TopicEngineer:
                 notes = last_patch.summary if last_patch else f"Updated via {ticket.type.value}"
                 _update_recipes_md(
                     self._workspace_root,
-                    domain=_domain_of_topic(topic),
+                    domain=effective_domain,
                     active_tier=current_tier,
                     downgrade_feasible=downgrade_feasible,
                     notes=notes,

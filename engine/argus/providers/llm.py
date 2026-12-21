@@ -230,6 +230,13 @@ class LLMPatchGenerator:
             else "None"
         )
         extend_note = str(ticket.payload.get("instruction") or "") if ticket.payload else ""
+        candidate_url = str(ticket.payload.get("candidate_url") or "").strip() if ticket.payload else ""
+        replaced_source = str(ticket.payload.get("replaced_source") or "").strip() if ticket.payload else ""
+        replacement_block = (
+            f"Target replacement/candidate URL (MUST fetch from this URL instead of any retired source `{replaced_source or 'previous'}`): {candidate_url}\n"
+            if candidate_url
+            else ""
+        )
         strategy_lessons = (
             load_relevant_strategies(self._workspace_root, topic.topic_id)
             if self._workspace_root is not None
@@ -243,6 +250,7 @@ class LLMPatchGenerator:
             f"Ticket: {ticket.type.value} for topic `{topic.topic_id}` ({topic.name}, role={topic.role})\n"
             f"Probe succeeded at tier: {probe.tier_used.value}\n"
             f"Scope: {topic.scope}\n"
+            f"{replacement_block}"
             f"Upstream 2-hop context: {upstream_note}\n"
             f"Disqualifiers / negative rules:\n{disq_block}\n"
             f"Operational lessons from STRATEGIES.md (avoid repeating these errors):\n{strategy_block}\n"

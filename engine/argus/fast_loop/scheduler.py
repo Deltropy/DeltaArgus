@@ -48,6 +48,7 @@ class BatchRunReport:
     failed: int
     heal_tickets_enqueued: list[str] = field(default_factory=list)
     healed_topics: list[str] = field(default_factory=list)
+    skipped_backoff: list[str] = field(default_factory=list)
     outcomes: list[TopicRunOutcome] = field(default_factory=list)
 
 
@@ -163,6 +164,7 @@ async def run_all_active_topics(
     engineer: Any | None = None,
     scout: Any | None = None,
     auto_heal: bool = False,
+    respect_backoff: bool = True,
     now: datetime | None = None,
 ) -> BatchRunReport:
     """Execute all active Topics in Hop-1 -> Hop-2 topological order with health triage, heal, and retirement."""
@@ -175,11 +177,26 @@ async def run_all_active_topics(
     outcomes: list[TopicRunOutcome] = []
     heal_tickets: list[str] = []
     healed_topics: list[str] = []
+    skipped_backoff: list[str] = []
     succeeded = 0
     failed = 0
 
     for cfg in topics:
         tid = cfg.topic_id
+        if respect_backoff:
+            async with db.execute(
+                "SELECT next_allowed_fetch_at FROM topic_state WHERE topic_id=?",
+                (tid,),
+            ) as cur:
+                st_row = await cur.fetchone()
+            if st_row is not None and st_row["next_allowed_fetch_at"]:
+                try:
+                    backoff_until = datetime.fromisoformat(str(st_row["next_allowed_fetch_at"]))
+                    if ts < backoff_until:
+                        skipped_backoff.append(tid)
+                        continue
+                except ValueError:
+                    pass
         source_domain = str(cfg.scope.get("source_domain") or tid)
         summary: FastLoopRunSummary | None = None
         err_msg: str | None = None
@@ -230,6 +247,12 @@ async def run_all_active_topics(
                 if healed_ok:
                     healed_ver = receipt.new_version
                     healed_topics.append(tid)
+                    # Clear stale failure backoff so the newly healed collector can run immediately.
+                    await db.execute(
+                        "UPDATE topic_state SET fail_count=0, last_error=NULL, next_allowed_fetch_at=NULL WHERE topic_id=?",
+                        (tid,),
+                    )
+                    await db.commit()
                 elif card.lifecycle_status == "retired":
                     retired = retire_dead_topic_if_needed(
                         workspace_root=workspace_root,
@@ -281,5 +304,6 @@ async def run_all_active_topics(
         failed=failed,
         heal_tickets_enqueued=heal_tickets,
         healed_topics=healed_topics,
+        skipped_backoff=skipped_backoff,
         outcomes=outcomes,
     )

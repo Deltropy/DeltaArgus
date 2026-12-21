@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
@@ -32,6 +32,8 @@ from argus.fast_loop.scheduler import (
     topological_active_topics,
 )
 from argus.routing.http_client import GuardedHttpClient
+from argus.routing.source_scoring import SourceLifecycleManager, retire_dead_topic_if_needed
+from argus.routing.sources import SourceRegistry
 from argus.slow_loop.gap_governance import GapGovernanceGuard
 from argus.slow_loop.mailbox import TicketMailbox
 from argus.slow_loop.memory_curator import promote_to_strategies
@@ -329,6 +331,8 @@ class DaemonTickReport:
     failed: int
     heal_tickets_enqueued: list[str] = field(default_factory=list)
     healed_topics: list[str] = field(default_factory=list)
+    retired_topics: list[str] = field(default_factory=list)
+    scouted_candidates: int = 0
     outcomes: list[TopicRunOutcome] = field(default_factory=list)
     downgrade_scan: DowngradeScanReport | None = None
 
@@ -341,13 +345,17 @@ async def run_daemon_tick(
     http_client: GuardedHttpClient | None = None,
     mailbox: TicketMailbox | None = None,
     engineer: Any | None = None,
+    scout: Any | None = None,
     auto_heal: bool = False,
     run_downgrade: bool = False,
+    run_scout: bool = False,
     now: datetime | None = None,
 ) -> DaemonTickReport:
     """Execute one scheduling tick: run all due active topics by schedule_cron in topological order."""
     ts = now or datetime.now(UTC)
     active = topological_active_topics(workspace_root)
+    source_registry = SourceRegistry.load(workspace_root / "registry" / "sources.yaml")
+    lifecycle = SourceLifecycleManager(db)
     due: list[TopicConfig] = []
 
     for cfg in active:
@@ -376,11 +384,14 @@ async def run_daemon_tick(
     outcomes: list[TopicRunOutcome] = []
     heal_tickets: list[str] = []
     healed_topics: list[str] = []
+    retired_topics: list[str] = []
+    scouted_candidates = 0
     succeeded = 0
     failed = 0
 
     for cfg in due:
         tid = cfg.topic_id
+        source_domain = str(cfg.scope.get("source_domain") or tid)
         summary: FastLoopRunSummary | None = None
         err_msg: str | None = None
         schema_drift = False
@@ -417,9 +428,40 @@ async def run_daemon_tick(
             if claimed is not None:
                 receipt, cp = await engineer.execute_ticket(claimed.envelope, checkpoint=claimed.checkpoint)
                 await mailbox.settle(receipt, checkpoint=cp)
-                if receipt.outcome == TicketOutcome.READY:
+                healed_ok = receipt.outcome == TicketOutcome.READY
+                card = await lifecycle.record_heal_outcome(
+                    source_id=source_domain,
+                    registry=source_registry,
+                    healed=healed_ok,
+                    now=ts,
+                    sync_registry=True,
+                )
+                if healed_ok:
                     healed_ver = receipt.new_version
                     healed_topics.append(tid)
+                    await db.execute(
+                        "UPDATE topic_state SET fail_count=0, last_error=NULL, next_allowed_fetch_at=NULL WHERE topic_id=?",
+                        (tid,),
+                    )
+                    await db.commit()
+                elif card.lifecycle_status == "retired":
+                    retired = retire_dead_topic_if_needed(
+                        workspace_root=workspace_root,
+                        topic_id=tid,
+                        scorecard=card,
+                        registry=source_registry,
+                        now=ts,
+                    )
+                    if retired:
+                        retired_topics.append(tid)
+                        if scout is not None:
+                            srep = await scout.scout_for_topic(
+                                cfg,
+                                promote=True,
+                                replace_retired_source=source_domain,
+                                now=ts,
+                            )
+                            scouted_candidates += int(getattr(srep, "candidates_found", 0))
 
         if summary is not None and summary.verification.passed:
             succeeded += 1
@@ -461,6 +503,25 @@ async def run_daemon_tick(
             now=ts,
         )
 
+    if run_scout and scout is not None:
+        topics_dir = workspace_root / "topics"
+        if topics_dir.exists():
+            retired_doms = source_registry.retired_domains()
+            for p in sorted(topics_dir.glob("*/topic.yaml")):
+                cfg = load_topic_config(workspace_root, p.parent.name)
+                if cfg.status not in ("active", "paused"):
+                    continue
+                dom = str(cfg.scope.get("source_domain") or "").strip().lower()
+                is_retired_src = bool(dom and (dom in retired_doms or dom.removeprefix("www.") in retired_doms))
+                srep = await scout.scout_for_topic(
+                    cfg,
+                    max_candidates=3,
+                    promote=is_retired_src,
+                    replace_retired_source=dom if is_retired_src else None,
+                    now=ts,
+                )
+                scouted_candidates += int(getattr(srep, "candidates_found", 0))
+
     return DaemonTickReport(
         tick_at=ts.isoformat(),
         due_topics=[c.topic_id for c in due],
@@ -468,6 +529,8 @@ async def run_daemon_tick(
         failed=failed,
         heal_tickets_enqueued=heal_tickets,
         healed_topics=healed_topics,
+        retired_topics=retired_topics,
+        scouted_candidates=scouted_candidates,
         outcomes=outcomes,
         downgrade_scan=downgrade_rep,
     )
@@ -560,8 +623,50 @@ class SignalWebhookServer:
                     writer,
                     200,
                     "OK",
-                    {"status": "ok", "service": "delta-argus", "time": datetime.now(UTC).isoformat()},
+                    {"status": "ok", "service": "argus", "time": datetime.now(UTC).isoformat()},
                 )
+                return
+
+            if method == "GET" and path == "/v1/sources/scores":
+                registry = SourceRegistry.load(self._workspace_root / "registry" / "sources.yaml")
+                cards = await SourceLifecycleManager(self._db).list_scorecards(registry)
+                await self._send_json(
+                    writer,
+                    200,
+                    "OK",
+                    {"count": len(cards), "sources": [asdict(c) for c in cards]},
+                )
+                return
+
+            if method == "GET" and path == "/v1/candidates":
+                async with self._db.execute(
+                    """
+                    SELECT candidate_id, topic_id, domain, url, title, discovered_via,
+                           l0_probe_ok, recommended_tier, initial_score, status, discovered_at, promoted_at
+                    FROM source_candidates
+                    ORDER BY initial_score DESC, discovered_at DESC
+                    LIMIT 50
+                    """
+                ) as cur:
+                    rows = await cur.fetchall()
+                cands = [
+                    {
+                        "candidate_id": str(r["candidate_id"]),
+                        "topic_id": str(r["topic_id"]),
+                        "domain": str(r["domain"]),
+                        "url": str(r["url"]),
+                        "title": str(r["title"]),
+                        "discovered_via": str(r["discovered_via"]),
+                        "l0_probe_ok": bool(r["l0_probe_ok"]),
+                        "recommended_tier": str(r["recommended_tier"]),
+                        "initial_score": float(r["initial_score"]),
+                        "status": str(r["status"]),
+                        "discovered_at": str(r["discovered_at"]),
+                        "promoted_at": str(r["promoted_at"]) if r["promoted_at"] else None,
+                    }
+                    for r in rows
+                ]
+                await self._send_json(writer, 200, "OK", {"count": len(cands), "candidates": cands})
                 return
 
             if method == "GET" and path == "/v1/tickets":
@@ -649,9 +754,11 @@ class ArgusDaemon:
         mailbox: TicketMailbox,
         http_client: GuardedHttpClient | None = None,
         engineer: Any | None = None,
+        scout: Any | None = None,
         auto_heal: bool = False,
         poll_interval_sec: float = 30.0,
         downgrade_interval_hours: float = 24.0,
+        scout_interval_hours: float = 24.0,
         webhook_host: str = "127.0.0.1",
         webhook_port: int | None = 8787,
         webhook_token: str | None = None,
@@ -662,10 +769,13 @@ class ArgusDaemon:
         self._mailbox = mailbox
         self._http_client = http_client
         self._engineer = engineer
+        self._scout = scout
         self._auto_heal = auto_heal
         self._poll_interval_sec = max(1.0, poll_interval_sec)
         self._downgrade_interval = timedelta(hours=max(1.0, downgrade_interval_hours))
+        self._scout_interval = timedelta(hours=max(1.0, scout_interval_hours))
         self._last_downgrade_at: datetime | None = None
+        self._last_scout_at: datetime | None = None
         self.webhook: SignalWebhookServer | None = (
             SignalWebhookServer(
                 host=webhook_host,
@@ -692,6 +802,10 @@ class ArgusDaemon:
                     self._last_downgrade_at is None
                     or (now - self._last_downgrade_at) >= self._downgrade_interval
                 )
+                should_scout = self._scout is not None and (
+                    self._last_scout_at is None
+                    or (now - self._last_scout_at) >= self._scout_interval
+                )
                 await run_daemon_tick(
                     workspace_root=self._workspace_root,
                     streams_root=self._streams_root,
@@ -699,13 +813,17 @@ class ArgusDaemon:
                     http_client=self._http_client,
                     mailbox=self._mailbox,
                     engineer=self._engineer,
+                    scout=self._scout,
                     auto_heal=self._auto_heal,
                     run_downgrade=should_downgrade,
+                    run_scout=should_scout,
                     now=now,
                 )
                 if should_downgrade:
                     self._last_downgrade_at = now
                     promote_to_strategies(self._workspace_root, dry_run=False)
+                if should_scout:
+                    self._last_scout_at = now
                 try:
                     await asyncio.wait_for(stopper.wait(), timeout=self._poll_interval_sec)
                 except TimeoutError:

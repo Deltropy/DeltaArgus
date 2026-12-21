@@ -14,6 +14,7 @@ class SignalObservation:
     observed_at: datetime
     source_since: datetime
     weight: float = 1.0
+    source_score: float | None = None
     owner_entity_id: str | None = None
     signal_group_id: str | None = None
     community_author: str | None = None
@@ -47,6 +48,8 @@ class EvidenceCandidate:
     has_full_text: bool
     score: float
     published_at: datetime
+    lifecycle_status: Literal["active", "degraded", "quarantined", "retired"] = "active"
+    source_score: float | None = None
 
 
 def participant_key_for(
@@ -123,7 +126,10 @@ def compute_time_decayed_heat(
         if now_items:
             latest = max(now_items, key=lambda o: o.observed_at)
             age_h = max(0.0, (at - latest.observed_at).total_seconds() / 3600.0)
-            contrib = latest.weight * (0.5 ** (age_h / half_life_hours))
+            eff_weight = latest.weight * (
+                max(0.0, latest.source_score) if latest.source_score is not None else 1.0
+            )
+            contrib = eff_weight * (0.5 ** (age_h / half_life_hours))
             heat += contrib
             participants += 1
             if comparable:
@@ -132,7 +138,10 @@ def compute_time_decayed_heat(
         if prev_items:
             latest_prev = max(prev_items, key=lambda o: o.observed_at)
             age_prev_h = max(0.0, (prev_at - latest_prev.observed_at).total_seconds() / 3600.0)
-            contrib_prev = latest_prev.weight * (0.5 ** (age_prev_h / half_life_hours))
+            eff_prev_weight = latest_prev.weight * (
+                max(0.0, latest_prev.source_score) if latest_prev.source_score is not None else 1.0
+            )
+            contrib_prev = eff_prev_weight * (0.5 ** (age_prev_h / half_life_hours))
             prev_heat += contrib_prev
             if comparable:
                 prev_heat_obs += contrib_prev
@@ -170,14 +179,25 @@ def authority_rank(cand: EvidenceCandidate) -> int:
 
 
 def pick_representative(candidates: Sequence[EvidenceCandidate]) -> EvidenceCandidate:
-    """Rank evidence: T1 > verified org > verified person > T2, then full-text > score > earliest."""
+    """Rank evidence: healthy lifecycle > authority tier > active > full-text > dynamic source_score > score > earliest."""
     if not candidates:
         raise ValueError("pick_representative requires at least one candidate")
+
+    def _lifecycle_bucket(status: str) -> int:
+        if status in ("active", "degraded"):
+            return 0
+        if status == "quarantined":
+            return 1
+        return 2  # retired
+
     return min(
         candidates,
         key=lambda c: (
+            _lifecycle_bucket(c.lifecycle_status),
             authority_rank(c),
+            0 if c.lifecycle_status == "active" else 1,
             0 if c.has_full_text else 1,
+            -(c.source_score if c.source_score is not None else c.score),
             -c.score,
             c.published_at.timestamp(),
             c.item_id,

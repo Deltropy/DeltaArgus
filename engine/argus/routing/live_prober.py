@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 from argus.contracts import AcquisitionTier, TopicConfig
 from argus.providers.router import SearchBackend
@@ -88,8 +89,17 @@ class LiveProbeBackend:
         target_tier: AcquisitionTier,
         context: dict[str, Any],
     ) -> ProbeOutcome:
-        seed_url = str(topic.scope.get("api_endpoint") or topic.scope.get("seed_url") or "").strip()
-        domain = str(topic.scope.get("source_domain") or "").strip().lower() or None
+        candidate_override = str(context.get("candidate_url") or "").strip()
+        seed_url = candidate_override or str(
+            topic.scope.get("api_endpoint") or topic.scope.get("seed_url") or ""
+        ).strip()
+        candidate_dom = str(context.get("candidate_domain") or "").strip().lower()
+        domain = (
+            candidate_dom
+            or ((urlsplit(candidate_override).hostname or "").lower() if candidate_override else "")
+            or str(topic.scope.get("source_domain") or "").strip().lower()
+            or None
+        )
         total_cost = 0.0
 
         if not seed_url and self._tavily is not None:

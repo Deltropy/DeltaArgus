@@ -397,14 +397,27 @@ async def _cmd_onboard_project(repo_root: Path, goal: str) -> int:
         await db.close()
 
 
-async def _cmd_run_all(repo_root: Path, *, auto_heal: bool = False) -> int:
+async def _cmd_run_all(repo_root: Path, *, auto_heal: bool = False, force: bool = False) -> int:
     settings = ArgusSettings.from_env(repo_root)
     db = await open_db(repo_root / "data" / "argus.db")
     try:
         ledger = PaidReceiptLedger(db)
+        registry = _load_capability_registry(repo_root)
+        search_router = _build_search_router(settings, ledger, registry=registry)
         firecrawl, jina = _build_l2_clients(settings, ledger)
         http_client = GuardedHttpClient(l2_scraper=firecrawl, l2_fallback_scraper=jina)
         mailbox = TicketMailbox(db, tickets_archive_dir=repo_root / "workspace" / "tickets")
+        scout = (
+            SourceScout(
+                db=db,
+                workspace_root=repo_root / "workspace",
+                search_backend=search_router,
+                http_client=http_client,
+                mailbox=mailbox,
+            )
+            if search_router is not None
+            else None
+        )
         engineer = None
         if auto_heal and settings.llm_api_key:
             llm = OpenAICompatLLM(
@@ -413,8 +426,6 @@ async def _cmd_run_all(repo_root: Path, *, auto_heal: bool = False) -> int:
                 model=settings.llm_model,
                 ledger=ledger,
             )
-            registry = _load_capability_registry(repo_root)
-            search_router = _build_search_router(settings, ledger, registry=registry)
             prober = _build_live_prober(
                 repo_root,
                 http_client=http_client,
@@ -436,7 +447,9 @@ async def _cmd_run_all(repo_root: Path, *, auto_heal: bool = False) -> int:
             http_client=http_client,
             mailbox=mailbox,
             engineer=engineer,
+            scout=scout,
             auto_heal=auto_heal,
+            respect_backoff=not force,
         )
         print(json.dumps(asdict(report), ensure_ascii=False, indent=2, default=str))
         return 0 if report.failed == 0 else 2
@@ -652,15 +665,28 @@ async def _cmd_daemon(
     webhook_port: int | None,
     auto_heal: bool,
     once: bool,
+    scout_interval_hours: float = 24.0,
 ) -> int:
     settings = ArgusSettings.from_env(repo_root)
     db = await open_db(repo_root / "data" / "argus.db")
     try:
         ledger = PaidReceiptLedger(db)
         registry = _load_capability_registry(repo_root)
+        search_router = _build_search_router(settings, ledger, registry=registry)
         firecrawl, jina = _build_l2_clients(settings, ledger)
         http_client = GuardedHttpClient(l2_scraper=firecrawl, l2_fallback_scraper=jina)
         mailbox = TicketMailbox(db, tickets_archive_dir=repo_root / "workspace" / "tickets")
+        scout = (
+            SourceScout(
+                db=db,
+                workspace_root=repo_root / "workspace",
+                search_backend=search_router,
+                http_client=http_client,
+                mailbox=mailbox,
+            )
+            if search_router is not None
+            else None
+        )
         engineer = None
         if auto_heal and settings.llm_api_key:
             llm = OpenAICompatLLM(
@@ -669,7 +695,6 @@ async def _cmd_daemon(
                 model=settings.llm_model,
                 ledger=ledger,
             )
-            search_router = _build_search_router(settings, ledger, registry=registry)
             prober = _build_live_prober(
                 repo_root,
                 http_client=http_client,
@@ -693,6 +718,7 @@ async def _cmd_daemon(
                 http_client=http_client,
                 mailbox=mailbox,
                 engineer=engineer,
+                scout=scout,
                 auto_heal=auto_heal,
             )
             print(json.dumps(asdict(report), ensure_ascii=False, indent=2, default=str))
@@ -705,8 +731,10 @@ async def _cmd_daemon(
             mailbox=mailbox,
             http_client=http_client,
             engineer=engineer,
+            scout=scout,
             auto_heal=auto_heal,
             poll_interval_sec=poll_interval,
+            scout_interval_hours=scout_interval_hours,
             webhook_host=webhook_host,
             webhook_port=webhook_port,
             webhook_token=os.environ.get("ARGUS_WEBHOOK_TOKEN") or None,
@@ -926,7 +954,7 @@ async def _cmd_scout_sources(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="argus", description="DeltaArgus Adaptive Research Engine CLI")
+    parser = argparse.ArgumentParser(prog="argus", description="Argus Adaptive Research Engine CLI")
     parser.add_argument("--root", type=Path, default=_default_repo_root(), help="Repository root directory")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -938,6 +966,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_run_all = sub.add_parser("run-all", help="Run all active Topics in Hop-1->Hop-2 topological order with health monitoring")
     p_run_all.add_argument("--auto-heal", action="store_true", help="Automatically execute enqueued TOPIC_HEAL tickets via Topic Engineer")
+    p_run_all.add_argument("--force", action="store_true", help="Ignore next_allowed_fetch_at exponential backoff windows")
 
     p_create = sub.add_parser("create-topic", help="Run Topic Engineer slow loop to probe, generate, verify, and commit fetcher.py")
     p_create.add_argument("topic_id", help="Topic ID under workspace/topics/")
@@ -993,6 +1022,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_daemon = sub.add_parser("daemon", help="Run persistent per-Topic Cron scheduler with optional local HTTP signal webhook")
     p_daemon.add_argument("--poll-interval", type=float, default=30.0)
+    p_daemon.add_argument("--scout-interval-hours", type=float, default=24.0)
     p_daemon.add_argument("--webhook-host", default="127.0.0.1")
     p_daemon.add_argument("--webhook-port", type=int, default=8787)
     p_daemon.add_argument("--no-webhook", action="store_true")
@@ -1028,7 +1058,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "run-topic":
         return asyncio.run(_cmd_run_topic(root, args.topic_id))
     if args.command == "run-all":
-        return asyncio.run(_cmd_run_all(root, auto_heal=args.auto_heal))
+        return asyncio.run(_cmd_run_all(root, auto_heal=args.auto_heal, force=args.force))
     if args.command == "create-topic":
         return asyncio.run(_cmd_create_topic(root, args.topic_id))
     if args.command == "extend-topic":
@@ -1109,6 +1139,7 @@ def main(argv: list[str] | None = None) -> int:
                 webhook_port=None if args.no_webhook else args.webhook_port,
                 auto_heal=args.auto_heal,
                 once=args.once,
+                scout_interval_hours=args.scout_interval_hours,
             )
         )
     if args.command == "flush-outbox":
