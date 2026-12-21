@@ -285,6 +285,7 @@ class SnapshotEvent(BaseModel):
     published_at: datetime | None = None
     published_time: TemporalAnchor | None = None
     effective_time: TemporalAnchor | None = None
+    expires_time: TemporalAnchor | None = None
     backfill_reason: Literal["first-import", "stale-on-discovery", "manual-backfill"] | None = None
     active_tier: AcquisitionTier
     observation_status: ObservationStatus = "full_snapshot"

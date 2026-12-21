@@ -28,7 +28,7 @@ from argus.fast_loop.diff import (
     canonicalize_page_text,
     classify_field_states,
     extract_grounded_claims,
-    parse_temporal_anchor,
+    extract_record_temporal_anchors,
 )
 from argus.fast_loop.event_bus import PubSubEventBus
 from argus.fast_loop.health import (
@@ -530,11 +530,11 @@ async def run_topic_fast_loop(
 
         canonical_src = json.dumps(rec, ensure_ascii=False, sort_keys=True, indent=2)
         snap = canonicalize_page_text(canonical_src, is_markdown=True)
-        published_at = _parse_published_at(rec.get("published_at"))
-        published_time = parse_temporal_anchor(rec.get("published_at"), basis="payload.published_at")
-        eff_raw = rec.get("effective_date") or rec.get("effective_at")
-        eff_basis = "payload.effective_date" if rec.get("effective_date") else "payload.effective_at"
-        effective_time = parse_temporal_anchor(eff_raw, basis=eff_basis)
+        published_at, published_time, effective_time, expires_time = extract_record_temporal_anchors(
+            rec, topic
+        )
+        if published_at is None:
+            published_at = _parse_published_at(rec.get("published_at"))
 
         backfill = decide_backfill_reason(
             first_import=first_import,
@@ -596,6 +596,7 @@ async def run_topic_fast_loop(
             published_at=published_at,
             published_time=published_time,
             effective_time=effective_time,
+            expires_time=expires_time,
             backfill_reason=backfill,
             active_tier=topic.active_tier,
             observation_status=rec_obs_status,

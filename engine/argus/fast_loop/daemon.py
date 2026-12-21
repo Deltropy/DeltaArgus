@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import parse_qs, unquote
 
 import aiosqlite
 from pydantic import ValidationError
@@ -37,6 +38,7 @@ from argus.routing.sources import SourceRegistry
 from argus.slow_loop.gap_governance import GapGovernanceGuard
 from argus.slow_loop.mailbox import TicketMailbox
 from argus.slow_loop.memory_curator import promote_to_strategies
+from argus.storage.history import TimeAxis, query_topic_history
 
 logger = logging.getLogger(__name__)
 
@@ -604,8 +606,13 @@ class SignalWebhookServer:
             if not lines or len(lines[0].split(" ")) < 2:
                 await self._send_json(writer, 400, "Bad Request", {"error": "Malformed HTTP request"})
                 return
-            method, path = lines[0].split(" ", 2)[:2]
-            path = path.split("?", 1)[0]
+            method, raw_target = lines[0].split(" ", 2)[:2]
+            if "?" in raw_target:
+                path, query_str = raw_target.split("?", 1)
+                query_params = parse_qs(query_str)
+            else:
+                path = raw_target
+                query_params = {}
             headers: dict[str, str] = {}
             for header_line in lines[1:]:
                 if ":" in header_line:
@@ -667,6 +674,47 @@ class SignalWebhookServer:
                     for r in rows
                 ]
                 await self._send_json(writer, 200, "OK", {"count": len(cands), "candidates": cands})
+                return
+
+            if method == "GET" and path.startswith("/v1/topics/") and path.endswith("/history"):
+                raw_tid = path[len("/v1/topics/") : -len("/history")].strip("/")
+                topic_id = unquote(raw_tid)
+                if not topic_id or "/" in topic_id or ".." in topic_id:
+                    await self._send_json(writer, 400, "Bad Request", {"error": "Invalid topic_id"})
+                    return
+                def _qfirst(name: str) -> str | None:
+                    vals = query_params.get(name)
+                    return vals[0] if vals else None
+
+                axis_raw = _qfirst("time_axis") or "fetched_at"
+                axis: TimeAxis = (
+                    axis_raw  # type: ignore[assignment]
+                    if axis_raw in ("fetched_at", "published_at", "effective_at")
+                    else "fetched_at"
+                )
+                item_key_q = _qfirst("item_key")
+                as_of_q = _qfirst("as_of")
+                from_rev_q = _qfirst("from_rev")
+                to_rev_q = _qfirst("to_rev")
+                limit_q = _qfirst("limit") or "20"
+                try:
+                    from_rev_i = int(from_rev_q) if from_rev_q is not None else None
+                    to_rev_i = int(to_rev_q) if to_rev_q is not None else None
+                    limit_i = max(1, min(200, int(limit_q)))
+                    payload = query_topic_history(
+                        self._streams_root,
+                        topic_id,
+                        item_key=item_key_q,
+                        as_of=as_of_q,
+                        time_axis=axis,
+                        from_rev=from_rev_i,
+                        to_rev=to_rev_i,
+                        limit=limit_i,
+                    )
+                except ValueError as exc:
+                    await self._send_json(writer, 400, "Bad Request", {"error": str(exc)[:300]})
+                    return
+                await self._send_json(writer, 200, "OK", payload)
                 return
 
             if method == "GET" and path == "/v1/tickets":

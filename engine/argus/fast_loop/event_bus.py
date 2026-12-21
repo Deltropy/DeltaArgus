@@ -11,6 +11,7 @@ import aiosqlite
 import yaml
 
 from argus.contracts import ProjectSubscriptions, SnapshotEvent, SubscriptionEdge
+from argus.fast_loop.diff import parse_temporal_anchor, temporal_anchor_to_datetime
 
 
 @dataclass(frozen=True)
@@ -34,8 +35,14 @@ def load_all_subscriptions(workspace_root: Path) -> list[ProjectSubscriptions]:
     return subs
 
 
-def matches_filter(payload: dict[str, Any], filter_expr: dict[str, Any]) -> bool:
-    """Deterministic edge filter supporting keywords, exclude_keywords, numeric bounds, and exact/list fields."""
+def matches_filter(
+    payload: dict[str, Any],
+    filter_expr: dict[str, Any],
+    *,
+    event_time: datetime | None = None,
+    now: datetime | None = None,
+) -> bool:
+    """Deterministic edge filter supporting keywords, exclude_keywords, max_age_days, numeric bounds, and fields."""
     if not filter_expr:
         return True
 
@@ -53,6 +60,28 @@ def matches_filter(payload: dict[str, Any], filter_expr: dict[str, Any]) -> bool
             ex_kws = [k for k in ex_kws if k.strip()]
             if ex_kws and any(kw in payload_text for kw in ex_kws):
                 return False
+            continue
+
+        if key == "max_age_days" and isinstance(expected, (int, float)) and not isinstance(expected, bool):
+            ref_dt = event_time
+            if ref_dt is None:
+                for cand_key in ("published_at", "posted_at", "published_date", "created_at", "updated_at"):
+                    val = payload.get(cand_key)
+                    if val is not None:
+                        ref_dt = temporal_anchor_to_datetime(
+                            parse_temporal_anchor(val, basis=f"payload.{cand_key}")
+                        )
+                        if ref_dt is not None:
+                            break
+            if ref_dt is not None:
+                ref_utc = ref_dt.astimezone(UTC) if ref_dt.tzinfo else ref_dt.replace(tzinfo=UTC)
+                cur_utc = (now or datetime.now(UTC))
+                if cur_utc.tzinfo is None:
+                    cur_utc = cur_utc.replace(tzinfo=UTC)
+                else:
+                    cur_utc = cur_utc.astimezone(UTC)
+                if (cur_utc - ref_utc) > timedelta(days=float(expected)):
+                    return False
             continue
 
         if key.startswith(("min_", "max_")) and isinstance(expected, (int, float)) and not isinstance(expected, bool):
@@ -131,7 +160,12 @@ class PubSubEventBus:
                 trigger = _matched_trigger(edge, event=event, change_kind=change_kind)
                 if trigger is None:
                     continue
-                if not matches_filter(event.payload, edge.filter_expr):
+                if not matches_filter(
+                    event.payload,
+                    edge.filter_expr,
+                    event_time=(event.published_at or event.fetched_at),
+                    now=ts,
+                ):
                     continue
                 if not await self._check_and_mark_cooldown(proj_subs.project_id, edge.topic_id, edge.cooldown_minutes, ts):
                     continue

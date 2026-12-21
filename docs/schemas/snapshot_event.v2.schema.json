@@ -562,6 +562,31 @@
           "title": "Consecutive Failures",
           "type": "integer"
         },
+        "source_score": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Score"
+        },
+        "lifecycle_status": {
+          "default": "active",
+          "enum": [
+            "active",
+            "degraded",
+            "quarantined",
+            "retired"
+          ],
+          "title": "Lifecycle Status",
+          "type": "string"
+        },
         "domain_tags": {
           "items": {
             "type": "string"
@@ -827,6 +852,17 @@
       ],
       "default": null
     },
+    "expires_time": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TemporalAnchor"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "backfill_reason": {
       "anyOf": [
         {
@@ -927,6 +963,5 @@
     "source_meta"
   ],
   "title": "SnapshotEvent",
-  "type": "object",
-  "$id": "https://deltaargus.local/schemas/snapshot_event.v2.schema.json"
+  "type": "object"
 }

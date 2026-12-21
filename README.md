@@ -191,7 +191,8 @@ uv run python -m argus run-all --auto-heal          # honors failure backoff (--
 
 ```bash
 # Run persistent Cron scheduler + periodic SourceScout + local async HTTP webhook (default 127.0.0.1:8787)
-# Exposes: GET /health, GET /v1/tickets, GET /v1/sources/scores, GET /v1/candidates, POST /v1/signals
+# Exposes: GET /health, GET /v1/tickets, GET /v1/sources/scores, GET /v1/candidates,
+#          GET /v1/topics/<topic_id>/history, POST /v1/signals
 uv run python -m argus daemon --webhook-port 8787 --auto-heal --scout-interval-hours 24
 
 # Dispatch an external signal (DeltaWorld knowledge gap / DeltaCassandra VoI / webhook)
@@ -210,9 +211,11 @@ uv run python -m argus scout-sources --promote
 uv run python -m argus list-tickets --status suspended
 uv run python -m argus resume-ticket <ticket_id> --note "Local Chrome authenticated" --execute
 
-# Flush pending SQLite outbox, replay/recover streams, and offline-verify raw artifacts
+# Flush pending SQLite outbox, replay/recover streams, inspect temporal history/diffs, and verify raw artifacts
 uv run python -m argus flush-outbox
 uv run python -m argus replay-stream <topic_id> --redeliver-gaps
+uv run python -m argus history <topic_id> --as-of 2026-12-20
+uv run python -m argus history <topic_id> --item-key <key> --from-rev 1 --to-rev 2
 uv run python -m argus verify-artifact <topic_id> <event_id> <field_name> --scopes public,internal
 
 # Offline benchmark & full quality gates
@@ -226,7 +229,7 @@ uv run ruff check && uv run mypy engine && uv run pytest -q
 
 | Resource | Description |
 | :--- | :--- |
-| [ROADMAP.md](ROADMAP.md) | Argus adaptive roadmap (A1–A7) & acceptance criteria |
+| [ROADMAP.md](ROADMAP.md) | Argus adaptive & temporal roadmap (A1–A9) & acceptance criteria |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Engineering architecture specification, ADRs & security guardrails |
 | [docs/ECOSYSTEM_CONTRACTS.md](docs/ECOSYSTEM_CONTRACTS.md) | Argus ↔ World ↔ Decision three-layer boundary contract memo |
 | [docs/schemas/snapshot_event.v2.schema.json](docs/schemas/snapshot_event.v2.schema.json) | V2 `SnapshotEvent` JSON Schema (backward-compatible with [V1 Schema](docs/schemas/snapshot_event.v1.schema.json)) |

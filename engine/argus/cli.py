@@ -49,6 +49,7 @@ from argus.slow_loop.source_scout import SourceScout
 from argus.slow_loop.topic_engineer import TopicEngineer
 from argus.storage.artifacts import ArtifactAccessDeniedError, ArtifactStore
 from argus.storage.db import open_db
+from argus.storage.history import TimeAxis, query_topic_history
 from argus.storage.receipts import PaidReceiptLedger
 from argus.storage.stream_reader import read_partition_with_recovery, replay_current_state
 from argus.storage.streams import AppendOnlyStreamStore, load_latest_payloads
@@ -460,6 +461,7 @@ async def _cmd_run_all(repo_root: Path, *, auto_heal: bool = False, force: bool 
 async def _cmd_bench(repo_root: Path) -> int:
     report = evaluate_workspace_streams(repo_root / "workspace", repo_root / "data" / "streams")
     spend_by_service: dict[str, dict[str, object]] = {}
+    source_health: dict[str, object] = {}
     db_path = repo_root / "data" / "argus.db"
     if db_path.exists():
         db = await open_db(db_path)
@@ -473,12 +475,25 @@ async def _cmd_bench(repo_root: Path) -> int:
                         "calls": int(row["calls"]),
                         "total_usd": float(row["total_usd"]),
                     }
+            src_reg = SourceRegistry.load(repo_root / "workspace" / "registry" / "sources.yaml")
+            cards = await SourceLifecycleManager(db).list_scorecards(src_reg)
+            by_status = {"active": 0, "degraded": 0, "quarantined": 0, "retired": 0}
+            for c in cards:
+                by_status[c.lifecycle_status] = by_status.get(c.lifecycle_status, 0) + 1
+            avg_score = round(sum(c.score for c in cards) / len(cards), 4) if cards else 0.0
+            source_health = {
+                "total_sources": len(cards),
+                "by_status": by_status,
+                "avg_source_score": avg_score,
+            }
         finally:
             await db.close()
     payload = {
         "metrics": asdict(report.metrics),
         "by_region": {k: asdict(v) for k, v in report.by_region.items()},
         "topics": [asdict(t) for t in report.topics],
+        "temporal_audits": [asdict(ta) for ta in report.temporal_audits],
+        "source_health": source_health,
         "spend_by_service": spend_by_service,
     }
     print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -1051,6 +1066,15 @@ def main(argv: list[str] | None = None) -> int:
     p_scout.add_argument("--promote", action="store_true", help="Register high-scoring official sources into sources.yaml and enqueue TOPIC_EXTEND")
     p_scout.add_argument("--max-candidates", type=int, default=5)
 
+    p_hist = sub.add_parser("history", help="Inspect per-item temporal version timelines, point-in-time as-of snapshots, and revision diffs")
+    p_hist.add_argument("topic_id", help="Topic ID under data/streams/")
+    p_hist.add_argument("--item-key", default=None, help="Exact or substring match for item_key")
+    p_hist.add_argument("--as-of", default=None, help="Reconstruct snapshot as of ISO date/timestamp (e.g. 2026-12-20)")
+    p_hist.add_argument("--time-axis", choices=["fetched_at", "published_at", "effective_at"], default="fetched_at")
+    p_hist.add_argument("--from-rev", type=int, default=None, help="Starting revision number for structured field diff")
+    p_hist.add_argument("--to-rev", type=int, default=None, help="Ending revision number for structured field diff")
+    p_hist.add_argument("--limit", type=int, default=20)
+
     args = parser.parse_args(argv)
     root = args.root.resolve()
     if args.command == "onboard-project":
@@ -1175,4 +1199,18 @@ def main(argv: list[str] | None = None) -> int:
                 max_candidates=args.max_candidates,
             )
         )
+    if args.command == "history":
+        axis: TimeAxis = args.time_axis
+        res = query_topic_history(
+            root / "data" / "streams",
+            args.topic_id,
+            item_key=args.item_key,
+            as_of=args.as_of,
+            time_axis=axis,
+            from_rev=args.from_rev,
+            to_rev=args.to_rev,
+            limit=args.limit,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
     return 1

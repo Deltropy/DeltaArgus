@@ -464,10 +464,79 @@ _YEAR_MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
+_SLASH_DATE_RE = re.compile(r"^(\d{4})[/.](\d{1,2})[/.](\d{1,2})$")
+_SLASH_YEAR_MONTH_RE = re.compile(r"^(\d{4})[/.](\d{1,2})$")
+_ZH_DATE_RE = re.compile(r"^(\d{4})年(\d{1,2})月(\d{1,2})[日号]?$")
+_ZH_YEAR_MONTH_RE = re.compile(r"^(\d{4})年(\d{1,2})月$")
+_ZH_YEAR_RE = re.compile(r"^(\d{4})年$")
+_EN_DMY_RE = re.compile(r"^(\d{1,2})\s+([A-Za-z]+),?\s+(\d{4})$")
+_EN_MDY_RE = re.compile(r"^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})$")
+_EN_MONTHS: dict[str, int] = {
+    "jan": 1,
+    "january": 1,
+    "feb": 2,
+    "february": 2,
+    "mar": 3,
+    "march": 3,
+    "apr": 4,
+    "april": 4,
+    "may": 5,
+    "jun": 6,
+    "june": 6,
+    "jul": 7,
+    "july": 7,
+    "aug": 8,
+    "august": 8,
+    "sep": 9,
+    "sept": 9,
+    "september": 9,
+    "oct": 10,
+    "october": 10,
+    "nov": 11,
+    "november": 11,
+    "dec": 12,
+    "december": 12,
+}
+
+_DEFAULT_PUBLISHED_FIELDS: tuple[str, ...] = (
+    "published_at",
+    "posted_at",
+    "published_date",
+    "publication_date",
+    "created_at",
+    "updated_at",
+    "last_updated",
+)
+_DEFAULT_EFFECTIVE_FIELDS: tuple[str, ...] = (
+    "effective_date",
+    "effective_at",
+    "commencement_date",
+    "funding_commencement_year",
+    "start_date",
+)
+_DEFAULT_EXPIRES_FIELDS: tuple[str, ...] = (
+    "expires_at",
+    "closing_date",
+    "application_deadline",
+    "deadline",
+    "end_date",
+    "valid_until",
+)
+
+
 def parse_temporal_anchor(value: Any, *, basis: str) -> TemporalAnchor | None:
     """Parse a raw date/timestamp preserving verbatim value, precision, timezone, and provenance basis."""
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
+    if isinstance(value, int) and 1900 <= value <= 2199:
+        raw_yr = str(value)
+        return TemporalAnchor(
+            raw_value=raw_yr,
+            normalized_iso=raw_yr,
+            precision="year",
+            timezone="unspecified",
+            basis=basis,
+        )
     if isinstance(value, datetime):
         tz_name = str(value.tzinfo) if value.tzinfo else "unspecified"
         return TemporalAnchor(
@@ -497,6 +566,15 @@ def parse_temporal_anchor(value: Any, *, basis: str) -> TemporalAnchor | None:
             timezone="unspecified",
             basis=basis,
         )
+    zh_yr = _ZH_YEAR_RE.match(raw)
+    if zh_yr:
+        return TemporalAnchor(
+            raw_value=raw,
+            normalized_iso=zh_yr.group(1),
+            precision="year",
+            timezone="unspecified",
+            basis=basis,
+        )
     if _YEAR_MONTH_RE.match(raw):
         return TemporalAnchor(
             raw_value=raw,
@@ -505,6 +583,18 @@ def parse_temporal_anchor(value: Any, *, basis: str) -> TemporalAnchor | None:
             timezone="unspecified",
             basis=basis,
         )
+    for ym_re in (_SLASH_YEAR_MONTH_RE, _ZH_YEAR_MONTH_RE):
+        ym_m = ym_re.match(raw)
+        if ym_m:
+            yr, mo = int(ym_m.group(1)), int(ym_m.group(2))
+            if 1 <= mo <= 12:
+                return TemporalAnchor(
+                    raw_value=raw,
+                    normalized_iso=f"{yr:04d}-{mo:02d}",
+                    precision="month",
+                    timezone="unspecified",
+                    basis=basis,
+                )
     if _ISO_DATE_RE.match(raw):
         try:
             date.fromisoformat(raw)
@@ -517,6 +607,50 @@ def parse_temporal_anchor(value: Any, *, basis: str) -> TemporalAnchor | None:
             )
         except ValueError:
             pass
+    for d_re in (_SLASH_DATE_RE, _ZH_DATE_RE):
+        dm = d_re.match(raw)
+        if dm:
+            try:
+                parsed_d = date(int(dm.group(1)), int(dm.group(2)), int(dm.group(3)))
+                return TemporalAnchor(
+                    raw_value=raw,
+                    normalized_iso=parsed_d.isoformat(),
+                    precision="day",
+                    timezone="unspecified",
+                    basis=basis,
+                )
+            except ValueError:
+                pass
+    en_dmy = _EN_DMY_RE.match(raw)
+    if en_dmy:
+        mo_num = _EN_MONTHS.get(en_dmy.group(2).lower().rstrip("."))
+        if mo_num is not None:
+            try:
+                parsed_d = date(int(en_dmy.group(3)), mo_num, int(en_dmy.group(1)))
+                return TemporalAnchor(
+                    raw_value=raw,
+                    normalized_iso=parsed_d.isoformat(),
+                    precision="day",
+                    timezone="unspecified",
+                    basis=basis,
+                )
+            except ValueError:
+                pass
+    en_mdy = _EN_MDY_RE.match(raw)
+    if en_mdy:
+        mo_num = _EN_MONTHS.get(en_mdy.group(1).lower().rstrip("."))
+        if mo_num is not None:
+            try:
+                parsed_d = date(int(en_mdy.group(3)), mo_num, int(en_mdy.group(2)))
+                return TemporalAnchor(
+                    raw_value=raw,
+                    normalized_iso=parsed_d.isoformat(),
+                    precision="day",
+                    timezone="unspecified",
+                    basis=basis,
+                )
+            except ValueError:
+                pass
 
     tz_match = _TZ_SUFFIX_RE.search(raw)
     tz_str = "UTC" if (tz_match and tz_match.group(1).upper() == "Z") else (
@@ -540,6 +674,64 @@ def parse_temporal_anchor(value: Any, *, basis: str) -> TemporalAnchor | None:
             timezone=tz_str,
             basis=basis,
         )
+
+
+def _candidate_field_names(configured: Any, defaults: tuple[str, ...]) -> list[str]:
+    names: list[str] = []
+    if isinstance(configured, str) and configured.strip():
+        names.append(configured.strip())
+    elif isinstance(configured, list):
+        for item in configured:
+            if isinstance(item, str) and item.strip():
+                names.append(item.strip())
+    for d in defaults:
+        if d not in names:
+            names.append(d)
+    return names
+
+
+def temporal_anchor_to_datetime(anchor: TemporalAnchor | None) -> datetime | None:
+    """Convert a day/second-precision TemporalAnchor to a UTC datetime when safely normalized."""
+    if anchor is None or not anchor.normalized_iso:
+        return None
+    if anchor.precision == "second":
+        try:
+            dt = datetime.fromisoformat(anchor.normalized_iso)
+            return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+        except ValueError:
+            return None
+    if anchor.precision == "day":
+        try:
+            d = date.fromisoformat(anchor.normalized_iso)
+            return datetime(d.year, d.month, d.day, tzinfo=UTC)
+        except ValueError:
+            return None
+    return None
+
+
+def extract_record_temporal_anchors(
+    record: Mapping[str, Any],
+    topic: TopicConfig,
+) -> tuple[datetime | None, TemporalAnchor | None, TemporalAnchor | None, TemporalAnchor | None]:
+    """Extract (published_at, published_time, effective_time, expires_time) honoring scope.temporal_fields & aliases."""
+    tf_raw = topic.scope.get("temporal_fields")
+    tf = tf_raw if isinstance(tf_raw, Mapping) else {}
+
+    def _pick(cfg_key: str, defaults: tuple[str, ...]) -> TemporalAnchor | None:
+        for fname in _candidate_field_names(tf.get(cfg_key), defaults):
+            val = record.get(fname)
+            if val is None or (isinstance(val, str) and not val.strip()):
+                continue
+            anchor = parse_temporal_anchor(val, basis=f"payload.{fname}")
+            if anchor is not None:
+                return anchor
+        return None
+
+    published_time = _pick("published_field", _DEFAULT_PUBLISHED_FIELDS)
+    effective_time = _pick("effective_field", _DEFAULT_EFFECTIVE_FIELDS)
+    expires_time = _pick("expires_field", _DEFAULT_EXPIRES_FIELDS)
+    published_at = temporal_anchor_to_datetime(published_time)
+    return published_at, published_time, effective_time, expires_time
 
 
 def _field_type_matches(value: Any, field: FieldContract) -> bool:

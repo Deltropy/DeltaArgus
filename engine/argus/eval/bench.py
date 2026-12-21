@@ -15,6 +15,7 @@ from argus.fast_loop.runner import load_topic_config
 from argus.sandbox.ast_guard import validate_fetcher_ast
 from argus.sandbox.verifier import verify_records_against_topic
 from argus.storage.artifacts import ArtifactStore
+from argus.storage.history import build_item_timelines, load_topic_events
 from argus.storage.streams import load_latest_payloads
 
 GoldDecision = Literal["accept", "reject", "either"]
@@ -151,10 +152,55 @@ class TopicBenchAudit:
 
 
 @dataclass(frozen=True)
+class TemporalHistoryAudit:
+    """A9 offline audit of per-Topic temporal anchor coverage, version-chain integrity, and conflicts."""
+
+    topic_id: str
+    total_events: int
+    unique_items: int
+    multi_revision_items: int
+    broken_chains: int
+    version_chain_integrity: float
+    temporal_anchor_coverage: float
+    conflict_count: int
+
+
+def audit_topic_history(streams_root: Path, topic_id: str) -> TemporalHistoryAudit:
+    """Audit a Topic's immutable JSONL stream for version-chain integrity, temporal anchors, and conflicts."""
+    events, conflicts = load_topic_events(streams_root, topic_id)
+    timelines, _ = build_item_timelines(events)
+    unique_items = len(timelines)
+    multi_rev = sum(1 for tl in timelines.values() if tl.revision_count >= 2)
+    broken = sum(1 for tl in timelines.values() if not tl.chain_intact)
+    integrity = round((unique_items - broken) / unique_items, 4) if unique_items > 0 else 1.0
+
+    anchored = 0
+    for ev in events:
+        if any(
+            a is not None and a.normalized_iso is not None
+            for a in (ev.published_time, ev.effective_time, ev.expires_time)
+        ) or ev.published_at is not None:
+            anchored += 1
+    coverage = round(anchored / len(events), 4) if events else 0.0
+
+    return TemporalHistoryAudit(
+        topic_id=topic_id,
+        total_events=len(events),
+        unique_items=unique_items,
+        multi_revision_items=multi_rev,
+        broken_chains=broken,
+        version_chain_integrity=integrity,
+        temporal_anchor_coverage=coverage,
+        conflict_count=len(conflicts),
+    )
+
+
+@dataclass(frozen=True)
 class WorkspaceBenchReport:
     metrics: DualDenominatorMetrics
     by_region: dict[str, DualDenominatorMetrics]
     topics: list[TopicBenchAudit]
+    temporal_audits: list[TemporalHistoryAudit] = field(default_factory=list)
 
 
 def evaluate_workspace_streams(
@@ -164,6 +210,7 @@ def evaluate_workspace_streams(
     """Offline zero-cost ArgusBench audit of all active Topics and their persisted JSONL streams."""
     topics_dir = workspace_root / "topics"
     audits: list[TopicBenchAudit] = []
+    temporal_audits: list[TemporalHistoryAudit] = []
     rows: list[BenchEvalRow] = []
     rows_by_region: dict[str, list[BenchEvalRow]] = {}
 
@@ -219,11 +266,13 @@ def evaluate_workspace_streams(
             row = BenchEvalRow(case_id=cfg.topic_id, gold="accept", predicted=pred, stratum=region)
             rows.append(row)
             rows_by_region.setdefault(region, []).append(row)
+            temporal_audits.append(audit_topic_history(streams_root, cfg.topic_id))
 
     return WorkspaceBenchReport(
         metrics=compute_dual_denominator_metrics(rows),
         by_region={reg: compute_dual_denominator_metrics(rlist) for reg, rlist in sorted(rows_by_region.items())},
         topics=audits,
+        temporal_audits=temporal_audits,
     )
 
 

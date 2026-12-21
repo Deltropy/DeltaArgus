@@ -85,6 +85,27 @@ Argus 交付能复核的观测。World 负责跨来源实体归一、时间解�
 
 **验收**　失效源退市后无需人工改 `topic.yaml`，经替补侦察与工单执行即可端到端自动切至新源恢复 `active`；新项目规划绝不再推荐已 `retired` 域名；Webhook 可直接查询实时信源评分卡与候选池。
 
+---
+
+## 下一阶段路线图（Phase II：时间知识库、版本对照与自适应评测 · A8–A9）
+
+在 A1–A7 打通「自适应采集 + 弃旧纳新 + 证据溯源」基线后，下一阶段聚焦**长期知识沉淀的时间可追溯性、任意历史截面回放、字段级版本对照**以及**四维健康评测**：
+
+## A8 · P0 · 时间旅行、结构化版本对照与多格式时间锚点抽取
+
+- [x] **多格式与可配置时间锚点抽取**：升级 `parse_temporal_anchor()` 支持整数年份（如 `funding_commencement_year: 2026`）、斜杠日期（`YYYY/MM/DD`）、中文年月日（`2026年7月1日` / `2026年7月`）及常见英文日期，保留 `raw_value` 与精确 `precision`；在 `SnapshotEvent` 增加可选 `expires_time`（向后兼容 V1/V2）；`runner.py` 支持 `topic.yaml` 的 `scope.temporal_fields` 显式配置 + 通用别名自动抽取（`published` / `effective` / `expires`）。
+- [x] **时间旅行与结构化字段级版本对照引擎（`storage/history.py`）**：基于不可变 `YYYY-MM.jsonl` 与 `item_key`（自动归并 `migrated_from_item_key`）构建版本链查询 `load_topic_version_history()`、任意时刻历史截面还原 `snapshot_as_of(as_of, time_axis=...)`，以及结构化字段级差异对照 `diff_item_versions(v_old, v_new)`（区分新增/删除/值变化/状态变化与原件溯源）。
+- [x] **CLI、Webhook 历史对照入口与订阅时效过滤**：新增 `argus history <topic_id> [--item-key ...] [--as-of ...] [--from-rev N --to-rev M]` 与 `GET /v1/topics/<topic_id>/history` HTTP 查询端点；在 `event_bus.py` `matches_filter()` 支持 `max_age_days` 时效守卫，避免陈旧内容误唤醒下游订阅。
+
+**验收**　含整数年份/中英文日期/自定义时间字段的记录均准确落盘 `TemporalAnchor`；A→B→A 三版记录可通过 `argus history` 与 HTTP API 还原任意历史时刻截面并输出字段级结构化差异；超期条目被 `max_age_days` 精确拦截。
+
+## A9 · P1 · ArgusBench 时间线与自适应健康四维评测
+
+- [x] **时间线与版本链完整性审计**：在 `eval/bench.py` 新增 `audit_topic_history()` 与 `TemporalHistoryAudit`，核验版本链连续性（无断链/无倒序 revision）、时间锚点覆盖率、多版本演进条目数与冲突事件数。
+- [x] **四维统一评测输出**：升级 `argus bench` 聚合输出「交付契约达标率 × 区域分层指标 × 时间线/版本链完整性 × 动态信源健康总览（`active/degraded/quarantined/retired` 分布与均分）」，为长期运维提供单一可信仪表盘。
+
+**验收**　`argus bench` 零成本离线输出完整四维指标，能检出版本链断链、同 `event_id` 冲突及信源退化分布。
+
 ## 联调顺序
 
 先用 ARC 同编号双入口和合规规则同页多条验证 A1，再用奖学金字段缺失和 404 验证 A2，再用来源冲突验证 A3，随后按 A4（订阅过滤 + 遥测退避）→ A5（信源评分 + 自动退市替补）→ A6（主动探源 + 策略记忆回灌）完成自适应闭环验收。ArgusBench 按全量样本报告完整交付率、可定位原件比例、误合并和静默丢失数。World 单独评估语义准确率及状态回放。

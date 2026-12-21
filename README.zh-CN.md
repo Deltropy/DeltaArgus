@@ -191,7 +191,8 @@ uv run python -m argus run-all --auto-heal          # 默认遵守失败退避�
 
 ```bash
 # 常驻 Cron 调度 + 周期性 SourceScout 巡检 + 本地异步 HTTP Webhook（默认 127.0.0.1:8787）
-# 提供：GET /health、GET /v1/tickets、GET /v1/sources/scores、GET /v1/candidates、POST /v1/signals
+# 提供：GET /health、GET /v1/tickets、GET /v1/sources/scores、GET /v1/candidates、
+#       GET /v1/topics/<topic_id>/history、POST /v1/signals
 uv run python -m argus daemon --webhook-port 8787 --auto-heal --scout-interval-hours 24
 
 # 注入外部信号（DeltaWorld 知识缺口 / DeltaCassandra VoI / Webhook）
@@ -210,9 +211,11 @@ uv run python -m argus scout-sources --promote
 uv run python -m argus list-tickets --status suspended
 uv run python -m argus resume-ticket <ticket_id> --note "已完成本地登录" --execute
 
-# SQLite Outbox 补刷、分区流回放/坏行隔离/缺号补发、原件离线核验
+# SQLite Outbox 补刷、分区流回放、时间旅行/版本对照与原件离线核验
 uv run python -m argus flush-outbox
 uv run python -m argus replay-stream <topic_id> --redeliver-gaps
+uv run python -m argus history <topic_id> --as-of 2026-12-20
+uv run python -m argus history <topic_id> --item-key <key> --from-rev 1 --to-rev 2
 uv run python -m argus verify-artifact <topic_id> <event_id> <field_name> --scopes public,internal
 
 # 离线评测与全套质量门禁
@@ -226,7 +229,7 @@ uv run ruff check && uv run mypy engine && uv run pytest -q
 
 | 文档 / 资产 | 说明 |
 | :--- | :--- |
-| [ROADMAP.md](ROADMAP.md) | Argus 自适应演进路线图（A1–A7）与验收清单 |
+| [ROADMAP.md](ROADMAP.md) | Argus 自适应与时间知识库路线图（A1–A9）与验收清单 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 工程技术规格、架构决策记录（ADRs）与安全护栏 |
 | [docs/ECOSYSTEM_CONTRACTS.md](docs/ECOSYSTEM_CONTRACTS.md) | Argus ↔ World ↔ Decision 三层生态边界契约备忘 |
 | [docs/schemas/snapshot_event.v2.schema.json](docs/schemas/snapshot_event.v2.schema.json) | V2 `SnapshotEvent` 标准 JSON Schema（兼容 [V1 Schema](docs/schemas/snapshot_event.v1.schema.json)） |
