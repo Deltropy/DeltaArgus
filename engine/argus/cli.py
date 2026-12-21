@@ -27,6 +27,12 @@ from argus.fast_loop.downgrade import run_downgrade_scan
 from argus.fast_loop.event_bus import load_all_subscriptions
 from argus.fast_loop.runner import load_topic_config, run_topic_fast_loop
 from argus.fast_loop.scheduler import run_all_active_topics
+from argus.planning.goal_graph import (
+    load_goal_graph,
+    merge_precedent_signals_into_graph,
+    save_goal_graph,
+    summarize_goal_graph,
+)
 from argus.providers.llm import LLMPatchGenerator, OpenAICompatLLM
 from argus.providers.router import AIHotSearchClient, SearchRouter
 from argus.providers.search import (
@@ -44,6 +50,7 @@ from argus.routing.source_scoring import SourceLifecycleManager, retire_dead_top
 from argus.routing.sources import SourceRegistry
 from argus.slow_loop.mailbox import TicketMailbox
 from argus.slow_loop.memory_curator import promote_to_strategies
+from argus.slow_loop.persona_miner import PersonaPrecedentMiner, cohort_report_to_dict
 from argus.slow_loop.project_architect import ProjectArchitect
 from argus.slow_loop.source_scout import SourceScout
 from argus.slow_loop.topic_engineer import TopicEngineer
@@ -381,6 +388,11 @@ async def _cmd_onboard_project(repo_root: Path, goal: str) -> int:
             "created_topics": res.created_topics,
             "enqueued_tickets": res.enqueued_tickets,
             "llm_cost_usd": res.llm_cost_usd,
+            "goal_graph": (
+                summarize_goal_graph(res.goal_graph)
+                if res.goal_graph is not None
+                else None
+            ),
             "discovered_sources": {
                 tid: {
                     "role": role_map.get(tid, ("listing_feed", None))[0],
@@ -968,6 +980,51 @@ async def _cmd_scout_sources(
         await db.close()
 
 
+async def _cmd_mine_personas(
+    repo_root: Path,
+    *,
+    project_id: str,
+    stage_id: str | None,
+    apply_graph: bool,
+    max_results: int,
+) -> int:
+    ws = repo_root / "workspace"
+    graph = load_goal_graph(ws, project_id)
+    if graph is None:
+        print(json.dumps({"error": f"No goal_graph.yaml found for project '{project_id}'"}, ensure_ascii=False))
+        return 1
+    settings = ArgusSettings.from_env(repo_root)
+    db = await open_db(repo_root / "data" / "argus.db")
+    try:
+        ledger = PaidReceiptLedger(db)
+        registry = _load_capability_registry(repo_root)
+        search_router = _build_search_router(settings, ledger, registry=registry)
+        socialdata = (
+            SocialDataXClient(
+                api_key=settings.socialdata_api_key,
+                base_url=settings.socialdata_base_url,
+                ledger=ledger,
+            )
+            if settings.socialdata_api_key
+            else None
+        )
+        miner = PersonaPrecedentMiner(search_backend=search_router, socialdata_x=socialdata)
+        report = await miner.mine_stage_precedents(
+            graph,
+            target_stage_id=stage_id,
+            max_results_per_query=max_results,
+        )
+        out = cohort_report_to_dict(report)
+        if apply_graph and report.signals:
+            updated_graph, merge_rep = merge_precedent_signals_into_graph(graph, report.signals)
+            save_goal_graph(ws, updated_graph)
+            out["graph_merge"] = asdict(merge_rep)
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 0
+    finally:
+        await db.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="argus", description="Argus Adaptive Research Engine CLI")
     parser.add_argument("--root", type=Path, default=_default_repo_root(), help="Repository root directory")
@@ -1074,6 +1131,17 @@ def main(argv: list[str] | None = None) -> int:
     p_hist.add_argument("--from-rev", type=int, default=None, help="Starting revision number for structured field diff")
     p_hist.add_argument("--to-rev", type=int, default=None, help="Ending revision number for structured field diff")
     p_hist.add_argument("--limit", type=int, default=20)
+
+    p_gg = sub.add_parser("goal-graph", help="Analyze a Project's non-linear AND/OR GoalGraph, choke points, and route impacts")
+    p_gg.add_argument("project_id", help="Project ID under workspace/projects/")
+    p_gg.add_argument("--backchain", default=None, help="Target downstream node_id to backchain from (defaults to terminal goal)")
+    p_gg.add_argument("--simulate-block", action="append", default=[], help="Simulate blocking a node_id, rule_id, or topic_id")
+
+    p_mp = sub.add_parser("mine-personas", help="Mine epistemically isolated social reverse-persona precedents for a GoalGraph stage")
+    p_mp.add_argument("project_id", help="Project ID under workspace/projects/")
+    p_mp.add_argument("--stage", default=None, help="Target downstream stage node_id (defaults to terminal goal)")
+    p_mp.add_argument("--apply-graph", action="store_true", help="Merge discovered empirical support & candidate branches into goal_graph.yaml")
+    p_mp.add_argument("--max-results", type=int, default=5)
 
     args = parser.parse_args(argv)
     root = args.root.resolve()
@@ -1213,4 +1281,31 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
+    if args.command == "goal-graph":
+        graph = load_goal_graph(root / "workspace", args.project_id)
+        if graph is None:
+            print(json.dumps({"error": f"No goal_graph.yaml found for project '{args.project_id}'"}, ensure_ascii=False))
+            return 1
+        print(
+            json.dumps(
+                summarize_goal_graph(
+                    graph,
+                    backchain_target=args.backchain,
+                    simulate_block=list(args.simulate_block or []),
+                ),
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+    if args.command == "mine-personas":
+        return asyncio.run(
+            _cmd_mine_personas(
+                root,
+                project_id=args.project_id,
+                stage_id=args.stage,
+                apply_graph=args.apply_graph,
+                max_results=args.max_results,
+            )
+        )
     return 1

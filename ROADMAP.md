@@ -106,6 +106,28 @@ Argus 交付能复核的观测。World 负责跨来源实体归一、时间解�
 
 **验收**　`argus bench` 零成本离线输出完整四维指标，能检出版本链断链、同 `event_id` 冲突及信源退化分布。
 
+---
+
+## Phase III 路线图：非线性 AND/OR 目标路径图、反向推理与社交逆向画像（A10–A11）
+
+面向多阶段、多路径、含隐性门槛的复杂长期目标，升级策略规划层与信源拓扑：让 Argus 能**自主发现并拆解大目标为非线性 AND/OR 阶段路径图**，具备**从下游终态倒推前置约束的双向推理能力**，并引入**认识论严格隔离的社交媒体“已达成者逆向画像”信源**来校准路径真实门槛并反向发现新分支。
+
+## A10 · P0 · 自主目标拆解、非线性 AND/OR 路径图与双向推理引擎
+
+- [x] **正式 AND/OR 目标路径图契约与确定性推理引擎（`planning/goal_graph.py`）**：定义 `GoalNode`、`TransitionRule`（显式支持 **OR 汇聚**：如 `B1 / B2 / B3 → C1` 多路可达，以及 **AND 合取**：如 `C1 ∧ C2 → D` 多条件同时满足）、`BackwardConstraint` 与 `GoalGraph`（持久化为 `workspace/projects/<project_id>/goal_graph.yaml`）。
+- [x] **正推多路径枚举 + 逆向约束传播 + 瓶颈识别**：实现确定性 DAG 环检测、`enumerate_viable_routes()`（展开全部可行策略组合，跳过已失效节点/边）、`backchain_constraints()`（从任意下游节点 D 倒推前置硬条件，识别所有路线必经的 **Choke Point 瓶颈关口** 与可替代分支），以及 `evaluate_topic_change_impact()`（将 Topic 的政策/规则变更精确映射为受影响路线与幸存备选路线）。
+- [x] **ProjectArchitect 升级为自主目标拆解与图谱生成**：将 `DivergencePlan` 扩展为支持阶段节点、多方法分支（`B1/B2/B3 → C1`）与逆向约束的 5 轴发散规划，在 `onboard()` 中自动落盘 `goal_graph.yaml` 并将生成的 `Topic` 绑定至具体节点/边。
+
+**验收**　对含 OR 汇聚（`B1/B2/B3 → C1`）与 AND 合取（`C1 ∧ C2 → D`）的非线性目标图，确定性枚举全部可行组合路线、准确标出 Choke Point 与反向倒推约束；模拟阻断单条边（如 `B1` 失效）时自动报告受影响路线与可用替代路线（`B2/B3`）。
+
+## A11 · P0 · 社交媒体“已达成者逆向画像”信源与认识论隔离闭环
+
+- [x] **双层域名治理与 `precedent_persona` 信源角色**：将原一刀切黑名单拆分为「永久垃圾/中介黑名单」与「受控社交/社区经验信源池（`x.com` / `reddit.com` / `zhihu.com` / `xiaohongshu.com` / `linkedin.com` / `github.com` / `1point3acres.com` 等）」；在 `T1` 官方规则/台账轴继续严禁社交源，在新增 **Axis 5（下游已达成者逆向画像轴）** 主动定向采集；`TopicRole` 新增 `"precedent_persona"`，`SourceWeightMeta` 新增 `evidence_class` 显式区分 `official_rule` / `primary_registry` / `empirical_precedent`。
+- [x] **逆向画像挖掘器与反污染护栏（`slow_loop/persona_miner.py`）**：定义 `AchieverPersonaSignal` 与 `PersonaPrecedentMiner`，复用 `SocialDataXClient` 与受控社区搜索从已达成阶段 C/D 的真实个体倒推背景特征、实测门槛、隐性踩坑与实际走过的路径（`observed_path`）；强制实施 **独立作者去重**（`community_author`）、**时间半衰期衰减**（防止旧年成功样本冒充现状），并自动生成 `T1` 官方交叉核验查询；支持将新发现的隐藏路径（如 `B4`）作为 `unverified_precedent` 候选边反哺写入 `goal_graph.yaml`。
+- [x] **CLI 与 Webhook 推理/画像入口**：新增 `argus goal-graph <project_id> [--backchain <node_id>] [--simulate-block <id>]`、`argus mine-personas <project_id> [--stage <node_id>] [--apply-graph]` 及 `GET /v1/projects/<project_id>/goal-graph` HTTP 接口。
+
+**验收**　官方 Recon 通道严格屏蔽社交域，Axis 5 逆向画像通道定向采集社交达成者并完成独立作者去重与时间衰减；社交样本永远标注 `empirical_precedent` 不覆盖 `T1` 官源；从达成者案例中发现的新替代路径可作为未核验候选边合入 `GoalGraph` 并生成 `T1` 核验线索。
+
 ## 联调顺序
 
 先用 ARC 同编号双入口和合规规则同页多条验证 A1，再用奖学金字段缺失和 404 验证 A2，再用来源冲突验证 A3，随后按 A4（订阅过滤 + 遥测退避）→ A5（信源评分 + 自动退市替补）→ A6（主动探源 + 策略记忆回灌）完成自适应闭环验收。ArgusBench 按全量样本报告完整交付率、可定位原件比例、误合并和静默丢失数。World 单独评估语义准确率及状态回放。

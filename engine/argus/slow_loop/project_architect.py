@@ -16,7 +16,10 @@ from pydantic import BaseModel, Field
 
 from argus.contracts import (
     AcquisitionTier,
+    BackwardConstraint,
     FieldContract,
+    GoalGraph,
+    GoalNode,
     ProjectConfig,
     ProjectSubscriptions,
     SubscriptionEdge,
@@ -26,12 +29,19 @@ from argus.contracts import (
     TicketType,
     TopicConfig,
     TopicRole,
+    TransitionRule,
 )
+from argus.planning.goal_graph import save_goal_graph, validate_goal_graph
 from argus.providers.llm import OpenAICompatLLM
 from argus.providers.router import SearchBackend
 from argus.providers.search import SearchHit
 from argus.routing.sources import SourceRegistry
 from argus.slow_loop.mailbox import TicketMailbox
+from argus.slow_loop.persona_miner import (
+    HARD_SPAM_DOMAINS,
+    OFFICIAL_EXCLUDE_DOMAINS,
+    SOCIAL_PRECEDENT_DOMAINS,
+)
 from argus.storage.receipts import ProviderRejectedError
 
 _JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*\n([\s\S]*?)```", re.IGNORECASE)
@@ -43,6 +53,7 @@ ReconAxis = Literal[
     "disqualifier",
     "entity_portal",
     "api_discovery",
+    "achiever_persona",
 ]
 
 DIVERGE_SYSTEM_PROMPT = """You are DeltaArgus Research Strategist (Stage 1: 4-Axis Divergent Ideation).
@@ -67,7 +78,17 @@ Think like a top investigative researcher & domain strategist. Do NOT list gener
    Ask: "What hidden regulatory, visa/security, geographic-boundary, eligibility, contractual-clawback, or role-authority traps could silently invalidate the user's goal even if they get an initial offer?"
    For each disqualifier, propose a snake_case `detection_field` that downstream schemas must capture, plus `recon_queries` to verify official rules.
 
-5. **Institution / Entity Portal Recon**
+5. **Axis 5 — Downstream Achiever Reverse-Persona (Social & Community Precedent Mining)**
+   Ask: "Who has ALREADY achieved the key downstream milestones (e.g., Stage C or D)? What social/community footprints (X/Twitter, Reddit, Zhihu, Xiaohongshu, LinkedIn, GitHub, 1point3acres) reveal their real-world profiles, actual paths taken, hidden cutoffs, timelines, and alternative methods that official brochures omit?"
+   Provide concrete `social_queries` targeting real achiever timelines/post-mortems (strictly separated from official T1 rule queries).
+
+6. **Autonomous Non-Linear AND/OR Goal Decomposition + Backward Chaining**
+   Decompose the goal into a non-linear AND/OR milestone DAG (`stage_decomposition`, `candidate_transitions`, `backward_constraints`):
+   - Model multiple alternative methods converging into the same milestone with `logic: "OR"` (e.g., `B1 / B2 / B3 -> C1`).
+   - Model simultaneous hard prerequisites with `logic: "AND"` (e.g., `C1 AND C2 -> D`).
+   - Explicitly backchain `backward_constraints` from downstream gates (D/E) onto earlier choices (B/C).
+
+7. **Institution / Entity Portal Recon**
    Provide 1-3 `target_entity_recon_queries` to discover official institution-level structured portals (research repositories, funded-project directories, agency registries, state/local nomination lists) for cross-verification.
 
 Output ONLY a single valid ```json ... ``` object matching:
@@ -102,14 +123,45 @@ Output ONLY a single valid ```json ... ``` object matching:
       "recon_queries": ["query to confirm official rule/boundary"]
     }
   ],
+  "achiever_personas": [
+    {
+      "target_stage": "Downstream milestone or gate ID (e.g. stage_d_pr)",
+      "who_achieved_it": "Profile of real individuals who already crossed this stage",
+      "social_queries": ["timeline / experience / post-mortem query for social/community platforms"]
+    }
+  ],
+  "stage_decomposition": [
+    {"node_id": "start_state", "label": "Current user baseline", "kind": "start"},
+    {"node_id": "b1_method", "label": "Alternative method B1", "kind": "method"},
+    {"node_id": "c1_milestone", "label": "Intermediate milestone C1", "kind": "milestone"},
+    {"node_id": "d_terminal", "label": "Final goal D", "kind": "terminal"}
+  ],
+  "candidate_transitions": [
+    {
+      "rule_id": "r_or_c1",
+      "target_node_id": "c1_milestone",
+      "prerequisite_node_ids": ["b1_method"],
+      "logic": "OR",
+      "method_label": "How B1 achieves C1"
+    }
+  ],
+  "backward_constraints": [
+    {
+      "constraint_id": "bc_1",
+      "origin_node_id": "d_terminal",
+      "constrained_node_ids": ["b1_method"],
+      "condition": "Hidden requirement backchained from D to B1",
+      "severity": "hard_blocker"
+    }
+  ],
   "target_entity_recon_queries": ["query for structured institution/portal entrypoints"]
 }
 """
 
-CONVERGE_SYSTEM_PROMPT = """You are DeltaArgus Project Architect (Stage 3: Causal Convergence).
+CONVERGE_SYSTEM_PROMPT = """You are Argus Project Architect (Stage 3: Causal Convergence).
 You are given:
 - The user's broad goal & background;
-- Stage 1's 4-Axis Divergent Ideation plan;
+- Stage 1's 5-Axis Divergent Ideation & non-linear AND/OR stage plan;
 - Stage 2's LIVE web reconnaissance evidence inside <recon_evidence> (real URLs, official portals, exact codes, and rules retrieved moments ago);
 - Existing workspace Topics (reuse if matching region & domain).
 
@@ -124,8 +176,9 @@ Strict Design Principles:
    - You MAY populate `verified_seed_urls` ONLY with exact URLs copied verbatim from <recon_evidence>. Any URL not verbatim in <recon_evidence> will be stripped.
    - Always also provide 2-4 crisp `search_queries` (in the target jurisdiction's official language) for supplemental discovery.
 6. **Context Isolation**: NEVER output HTML, CSS selectors, XPath, or Python scraping code.
-7. **Topic Granularity**: Partition cleanly into 3-6 complementary Topics by source class & cadence (`upstream_registry`, `entity_enrichment`, `policy_monitor`, `listing_feed`).
-8. **Actionable `strategic_notes` (written in the user's language)**: Structure as clear Markdown covering:
+7. **Topic Granularity & Epistemic Separation**: Partition cleanly into 3-6 complementary Topics by source class & cadence (`upstream_registry`, `entity_enrichment`, `policy_monitor`, `listing_feed`, `precedent_persona`). Keep social/community achiever monitoring strictly inside `role: "precedent_persona"` Topics — never mix social anecdotes into `T1` official rule/registry Topics.
+8. **Non-Linear AND/OR `goal_graph` (Optional but Recommended)**: Include a `goal_graph` object representing the multi-stage non-linear AND/OR milestone DAG (`start_node_id`, `terminal_node_id`, `nodes`, `transitions` with `OR`/`AND` logic, `backward_constraints`) binding `monitoring_topic_ids` onto critical choke-point nodes and alternative branches.
+9. **Actionable `strategic_notes` (written in the user's language)**: Structure as clear Markdown covering:
    - (1) Upstream Ledger & Official Code SOP (exact codes, ID patterns, numeric thresholds discovered in recon)
    - (2) Asymmetric Leverage & Target Prioritization (why this beats the crowded path; specific entities/campuses/roles to target)
    - (3) Adversarial Disqualifiers & Red-Line Checklist (fatal traps to screen out)
@@ -146,7 +199,7 @@ Output ONLY a single valid ```json ... ``` object matching:
     {
       "topic_id": "lowercase_snake_case_id",
       "name": "Topic title",
-      "role": "upstream_registry | entity_enrichment | policy_monitor | listing_feed",
+      "role": "upstream_registry | entity_enrichment | policy_monitor | listing_feed | precedent_persona",
       "upstream_topic_id": "optional_upstream_topic_id_or_null",
       "join_keys": ["optional_join_field"],
       "schedule_cron": "0 4 * * 1",
@@ -175,7 +228,23 @@ Output ONLY a single valid ```json ... ``` object matching:
       "trigger_on": ["material_diff", "new_item"],
       "cooldown_minutes": 360
     }
-  ]
+  ],
+  "goal_graph": {
+    "start_node_id": "start_state",
+    "terminal_node_id": "terminal_goal",
+    "nodes": [
+      {"node_id": "start_state", "label": "Current baseline", "kind": "start"},
+      {"node_id": "b1_path", "label": "Method B1", "kind": "method", "monitoring_topic_ids": ["..."]},
+      {"node_id": "c1_gate", "label": "Milestone C1", "kind": "milestone", "monitoring_topic_ids": ["..."]},
+      {"node_id": "terminal_goal", "label": "Final goal", "kind": "terminal"}
+    ],
+    "transitions": [
+      {"rule_id": "r_or_c1", "target_node_id": "c1_gate", "prerequisite_node_ids": ["b1_path"], "logic": "OR"}
+    ],
+    "backward_constraints": [
+      {"constraint_id": "bc_1", "origin_node_id": "terminal_goal", "constrained_node_ids": ["b1_path"], "condition": "...", "severity": "hard_blocker"}
+    ]
+  }
 }
 Note: `trigger_on` MUST ONLY use values from ["material_diff", "new_item", "threshold_crossed", "policy_change"].
 """
@@ -206,12 +275,22 @@ class DisqualifierHypothesis(BaseModel):
     recon_queries: list[str] = Field(default_factory=list)
 
 
+class AchieverPersonaHypothesis(BaseModel):
+    target_stage: str = Field(min_length=1)
+    who_achieved_it: str = Field(min_length=1)
+    social_queries: list[str] = Field(default_factory=list)
+
+
 class DivergencePlan(BaseModel):
     domain_diagnosis: str = Field(min_length=1)
     upstream_registries: list[UpstreamRegistryHypothesis] = Field(default_factory=list)
     institutional_taxonomies: list[TaxonomyHypothesis] = Field(default_factory=list)
     asymmetric_proxies: list[AsymmetricProxyHypothesis] = Field(default_factory=list)
     adversarial_disqualifiers: list[DisqualifierHypothesis] = Field(default_factory=list)
+    achiever_personas: list[AchieverPersonaHypothesis] = Field(default_factory=list)
+    stage_decomposition: list[GoalNode] = Field(default_factory=list)
+    candidate_transitions: list[TransitionRule] = Field(default_factory=list)
+    backward_constraints: list[BackwardConstraint] = Field(default_factory=list)
     target_entity_recon_queries: list[str] = Field(default_factory=list)
 
 
@@ -294,6 +373,10 @@ class ReconDossier:
         parts.append("\n### 4. Adversarial Disqualifiers")
         for dq in plan.adversarial_disqualifiers:
             parts.append(f"- `{dq.detection_field}`: {dq.risk}")
+        if plan.achiever_personas:
+            parts.append("\n### 5. Downstream Achiever Reverse-Personas (Empirical Precedent Channel)")
+            for ap in plan.achiever_personas:
+                parts.append(f"- Stage `{ap.target_stage}`: {ap.who_achieved_it}")
         parts.append("\n## Stage 2 Live L1 Recon Evidence\n")
         parts.append(self.to_prompt_block(max_chars=30000))
         return "\n".join(parts) + "\n"
@@ -325,6 +408,7 @@ class ArchitectureBlueprint(BaseModel):
     reuse_topics: list[str] = Field(default_factory=list)
     new_topics: list[ProposedTopic] = Field(default_factory=list)
     subscriptions: list[SubscriptionEdge] = Field(min_length=1)
+    goal_graph: GoalGraph | None = None
 
 
 @dataclass(frozen=True)
@@ -346,13 +430,117 @@ class OnboardingResult:
     llm_cost_usd: float
     divergence_plan: DivergencePlan | None = None
     recon_dossier: ReconDossier | None = None
+    goal_graph: GoalGraph | None = None
 
 
 _VALID_TRIGGERS = {"material_diff", "new_item", "threshold_crossed", "policy_change"}
 _VALID_FIELD_TYPES = {"string", "number", "integer", "boolean", "date", "url", "array", "object"}
-_VALID_ROLES = {"upstream_registry", "entity_enrichment", "policy_monitor", "listing_feed"}
+_VALID_ROLES = {
+    "upstream_registry",
+    "entity_enrichment",
+    "policy_monitor",
+    "listing_feed",
+    "precedent_persona",
+}
 _VALID_TIERS = {t.value for t in AcquisitionTier}
+_VALID_NODE_KINDS = {"start", "milestone", "method", "gate", "terminal"}
+_VALID_NODE_STATUS = {"active", "blocked", "unverified_precedent", "achieved"}
+_VALID_SEVERITIES = {"hard_blocker", "high_leverage", "advisory"}
 _ENUM_TYPE_RE = re.compile(r"^enum\[([^\]]+)\]$", re.IGNORECASE)
+_NODE_ID_CLEAN_RE = re.compile(r"[^a-z0-9_]+")
+
+
+def _clean_node_id(raw: Any) -> str:
+    s = _NODE_ID_CLEAN_RE.sub("_", str(raw or "").strip().lower()).strip("_")
+    return s or "node"
+
+
+def _normalize_goal_nodes_and_rules(
+    nodes_raw: Any,
+    rules_raw: Any,
+    constraints_raw: Any,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    clean_nodes: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for n in nodes_raw if isinstance(nodes_raw, list) else []:
+        if not isinstance(n, dict) or not n.get("node_id"):
+            continue
+        nid = _clean_node_id(n["node_id"])
+        if nid in seen_ids:
+            continue
+        seen_ids.add(nid)
+        kind_raw = str(n.get("kind") or "milestone").strip().lower()
+        if kind_raw in ("goal", "end", "target"):
+            kind_raw = "terminal"
+        elif kind_raw in ("initial", "baseline", "root"):
+            kind_raw = "start"
+        elif kind_raw not in _VALID_NODE_KINDS:
+            kind_raw = "milestone"
+        st_raw = str(n.get("status") or "active").strip().lower()
+        if st_raw not in _VALID_NODE_STATUS:
+            st_raw = "active"
+        node_copy = dict(n)
+        node_copy["node_id"] = nid
+        node_copy["label"] = str(n.get("label") or nid).strip() or nid
+        node_copy["kind"] = kind_raw
+        node_copy["status"] = st_raw
+        clean_nodes.append(node_copy)
+
+    clean_rules: list[dict[str, Any]] = []
+    for idx, r in enumerate(rules_raw if isinstance(rules_raw, list) else [], start=1):
+        if not isinstance(r, dict):
+            continue
+        tgt = _clean_node_id(r.get("target_node_id"))
+        prereqs = [_clean_node_id(p) for p in (r.get("prerequisite_node_ids") or []) if str(p).strip()]
+        if not prereqs or tgt not in seen_ids or any(p not in seen_ids for p in prereqs):
+            continue
+        logic_raw = str(r.get("logic") or "OR").strip().upper()
+        logic = "AND" if logic_raw == "AND" else "OR"
+        st_raw = str(r.get("status") or "active").strip().lower()
+        if st_raw not in _VALID_NODE_STATUS:
+            st_raw = "active"
+        rcopy = dict(r)
+        rcopy["rule_id"] = str(r.get("rule_id") or f"rule_{idx}").strip() or f"rule_{idx}"
+        rcopy["target_node_id"] = tgt
+        rcopy["prerequisite_node_ids"] = prereqs
+        rcopy["logic"] = logic
+        rcopy["status"] = st_raw
+        clean_rules.append(rcopy)
+
+    clean_constraints: list[dict[str, Any]] = []
+    for idx, c in enumerate(constraints_raw if isinstance(constraints_raw, list) else [], start=1):
+        if not isinstance(c, dict) or not str(c.get("condition") or "").strip():
+            continue
+        orig = _clean_node_id(c.get("origin_node_id"))
+        if orig not in seen_ids:
+            continue
+        targets = [_clean_node_id(t) for t in (c.get("constrained_node_ids") or []) if _clean_node_id(t) in seen_ids]
+        sev_raw = str(c.get("severity") or "hard_blocker").strip().lower()
+        if sev_raw in ("critical", "blocker", "hard"):
+            sev_raw = "hard_blocker"
+        elif sev_raw not in _VALID_SEVERITIES:
+            sev_raw = "high_leverage"
+        ccopy = dict(c)
+        ccopy["constraint_id"] = str(c.get("constraint_id") or f"bc_{idx}").strip() or f"bc_{idx}"
+        ccopy["origin_node_id"] = orig
+        ccopy["constrained_node_ids"] = targets
+        ccopy["severity"] = sev_raw
+        clean_constraints.append(ccopy)
+
+    return clean_nodes, clean_rules, clean_constraints
+
+
+def _normalize_divergence_payload(raw_obj: dict[str, Any]) -> dict[str, Any]:
+    if raw_obj.get("stage_decomposition"):
+        nodes, rules, constraints = _normalize_goal_nodes_and_rules(
+            raw_obj.get("stage_decomposition"),
+            raw_obj.get("candidate_transitions"),
+            raw_obj.get("backward_constraints"),
+        )
+        raw_obj["stage_decomposition"] = nodes
+        raw_obj["candidate_transitions"] = rules
+        raw_obj["backward_constraints"] = constraints
+    return raw_obj
 
 
 def _normalize_blueprint_payload(raw_obj: dict[str, Any]) -> dict[str, Any]:
@@ -425,6 +613,36 @@ def _normalize_blueprint_payload(raw_obj: dict[str, Any]) -> dict[str, Any]:
                 elif "new" in s or "grant" in s:
                     mapped.append("new_item")
             sub["trigger_on"] = list(dict.fromkeys(mapped)) or ["material_diff"]
+
+    gg_raw = raw_obj.get("goal_graph")
+    if isinstance(gg_raw, dict):
+        nodes, rules, constraints = _normalize_goal_nodes_and_rules(
+            gg_raw.get("nodes"),
+            gg_raw.get("transitions"),
+            gg_raw.get("backward_constraints"),
+        )
+        if len(nodes) >= 2:
+            proj_raw = raw_obj.get("project")
+            proj: dict[str, Any] = proj_raw if isinstance(proj_raw, dict) else {}
+            node_ids = {n["node_id"] for n in nodes}
+            s_id = _clean_node_id(gg_raw.get("start_node_id")) if gg_raw.get("start_node_id") else nodes[0]["node_id"]
+            t_id = (
+                _clean_node_id(gg_raw.get("terminal_node_id"))
+                if gg_raw.get("terminal_node_id")
+                else nodes[-1]["node_id"]
+            )
+            gg_clean = {
+                "project_id": str(gg_raw.get("project_id") or proj.get("project_id") or "project"),
+                "goal_summary": str(gg_raw.get("goal_summary") or proj.get("goal") or "Goal"),
+                "start_node_id": s_id if s_id in node_ids else nodes[0]["node_id"],
+                "terminal_node_id": t_id if t_id in node_ids else nodes[-1]["node_id"],
+                "nodes": nodes,
+                "transitions": rules,
+                "backward_constraints": constraints,
+            }
+            raw_obj["goal_graph"] = gg_clean
+        else:
+            raw_obj["goal_graph"] = None
     return raw_obj
 
 
@@ -457,21 +675,7 @@ def _load_existing_topic_catalog(workspace_root: Path) -> list[dict[str, Any]]:
     return catalog
 
 
-_LOW_QUALITY_DOMAINS = [
-    "facebook.com",
-    "instagram.com",
-    "tiktok.com",
-    "x.com",
-    "twitter.com",
-    "reddit.com",
-    "quora.com",
-    "youtube.com",
-    "pinterest.com",
-    "aoji.cn",
-    "collegedunia.com",
-    "zhihu.com",
-    "xiaohongshu.com",
-]
+_LOW_QUALITY_DOMAINS = OFFICIAL_EXCLUDE_DOMAINS
 
 _PORTAL_SIGNAL_TOKENS = (
     "dataportal",
@@ -609,7 +813,7 @@ class ProjectArchitect:
             user=user_msg,
             temperature=0.3,
         )
-        return DivergencePlan.model_validate(raw), cost
+        return DivergencePlan.model_validate(_normalize_divergence_payload(raw)), cost
 
     def _load_source_registry(self) -> SourceRegistry:
         return SourceRegistry.load(self._workspace_root / "registry" / "sources.yaml")
@@ -647,7 +851,7 @@ class ProjectArchitect:
             seen_q.add(cleaned.lower())
             scheduled.append((axis, cleaned, _clean_include_domains(domains or [])))
 
-        # Balanced budget across all 4 axes so no axis starves.
+        # Balanced budget across all 5 axes so no axis starves.
         for reg in plan.upstream_registries[:3]:
             for q in reg.recon_queries[:1]:
                 add_query("upstream_registry", q, reg.preferred_domains)
@@ -660,6 +864,9 @@ class ProjectArchitect:
         for dq in plan.adversarial_disqualifiers[:2]:
             for q in dq.recon_queries[:1]:
                 add_query("disqualifier", q)
+        for ap in plan.achiever_personas[:2]:
+            for q in ap.social_queries[:1]:
+                add_query("achiever_persona", q, sorted(SOCIAL_PRECEDENT_DOMAINS))
         for eq in plan.target_entity_recon_queries[:2]:
             add_query("entity_portal", eq)
 
@@ -671,21 +878,31 @@ class ProjectArchitect:
             for q in prx.recon_queries[1:2]:
                 add_query("asymmetric_proxy", q)
 
+        social_excluded = sorted(set(HARD_SPAM_DOMAINS) | retired_doms)
         items: list[ReconEvidenceItem] = []
         for axis, query, include_domains in scheduled[:max_queries]:
+            axis_exclude = social_excluded if axis == "achiever_persona" else excluded_domains
             hits = await self._tavily.search(
                 query,
                 max_results=4,
                 include_domains=include_domains or None,
-                exclude_domains=excluded_domains,
+                exclude_domains=axis_exclude,
             )
-            if not hits and include_domains:
+            if not hits and include_domains and axis != "achiever_persona":
                 hits = await self._tavily.search(
                     query,
                     max_results=4,
-                    exclude_domains=excluded_domains,
+                    exclude_domains=axis_exclude,
                 )
-            hits = [h for h in hits if not self._is_retired_url(h.url, retired_doms)]
+            if axis == "achiever_persona":
+                hits = [
+                    h
+                    for h in hits
+                    if not self._is_retired_url(h.url, retired_doms)
+                    and (urlsplit(h.url).hostname or "").lower().removeprefix("www.") in SOCIAL_PRECEDENT_DOMAINS
+                ]
+            else:
+                hits = [h for h in hits if not self._is_retired_url(h.url, retired_doms)]
             items.append(ReconEvidenceItem(axis=axis, query=query, hits=hits))
 
         # Stage 2b: Automatic Open-API discovery on top discovered registry/portal domains
@@ -773,7 +990,10 @@ class ProjectArchitect:
         """Combine verbatim recon-verified URLs with supplemental L1 Tavily discovery."""
         registry = self._load_source_registry()
         retired_doms = registry.retired_domains()
-        excluded_domains = sorted(set(_LOW_QUALITY_DOMAINS) | retired_doms)
+        is_persona_topic = topic.role == "precedent_persona"
+        excluded_domains = sorted(
+            (set(HARD_SPAM_DOMAINS) if is_persona_topic else set(_LOW_QUALITY_DOMAINS)) | retired_doms
+        )
         recon_urls = recon.all_urls() if recon is not None else set()
         recon_map = recon.hit_by_url() if recon is not None else {}
 
@@ -790,6 +1010,8 @@ class ProjectArchitect:
         # 2. Supplement with live Tavily search if we have fewer than 4 grounded candidates.
         if self._tavily is not None and len(hits) < 4:
             include_domains = _clean_include_domains(topic.preferred_domains)
+            if is_persona_topic and not include_domains:
+                include_domains = sorted(SOCIAL_PRECEDENT_DOMAINS)
             for query in topic.search_queries[:2]:
                 found = await self._tavily.search(
                     query,
@@ -907,6 +1129,8 @@ class ProjectArchitect:
                     "search_queries": prop.search_queries,
                     "candidate_urls": [h.url for h in src.candidate_hits],
                 }
+                if prop.role == "precedent_persona":
+                    scope["evidence_class"] = "empirical_precedent"
                 if prop.taxonomy_codes:
                     scope["taxonomy_codes"] = prop.taxonomy_codes
 
@@ -956,6 +1180,34 @@ class ProjectArchitect:
                 if await self._mailbox.enqueue(ticket):
                     enqueued_tickets.append(ticket.ticket_id)
 
+        resolved_graph: GoalGraph | None = blueprint.goal_graph
+        if (
+            resolved_graph is None
+            and plan is not None
+            and len(plan.stage_decomposition) >= 2
+        ):
+            start_n = next(
+                (n.node_id for n in plan.stage_decomposition if n.kind == "start"),
+                plan.stage_decomposition[0].node_id,
+            )
+            term_n = next(
+                (n.node_id for n in reversed(plan.stage_decomposition) if n.kind == "terminal"),
+                plan.stage_decomposition[-1].node_id,
+            )
+            candidate_graph = GoalGraph(
+                project_id=blueprint.project.project_id,
+                goal_summary=blueprint.project.goal,
+                start_node_id=start_n,
+                terminal_node_id=term_n,
+                nodes=list(plan.stage_decomposition),
+                transitions=list(plan.candidate_transitions),
+                backward_constraints=list(plan.backward_constraints),
+            )
+            if not validate_goal_graph(candidate_graph):
+                resolved_graph = candidate_graph
+        elif resolved_graph is not None and validate_goal_graph(resolved_graph):
+            resolved_graph = None
+
         known_after = existing_ids | set(created_topics)
         valid_edges = [e for e in blueprint.subscriptions if e.topic_id in known_after]
         if write_workspace and valid_edges:
@@ -976,6 +1228,8 @@ class ProjectArchitect:
             )
             if plan is not None and recon is not None:
                 (p_dir / "RECON.md").write_text(recon.to_markdown(plan), encoding="utf-8")
+            if resolved_graph is not None:
+                save_goal_graph(self._workspace_root, resolved_graph)
 
         return OnboardingResult(
             project_id=blueprint.project.project_id,
@@ -987,4 +1241,5 @@ class ProjectArchitect:
             llm_cost_usd=round(total_cost, 6),
             divergence_plan=plan,
             recon_dossier=recon,
+            goal_graph=resolved_graph,
         )

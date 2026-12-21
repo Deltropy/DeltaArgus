@@ -32,6 +32,7 @@ from argus.fast_loop.scheduler import (
     _evaluate_and_enqueue_heal,
     topological_active_topics,
 )
+from argus.planning.goal_graph import load_goal_graph, summarize_goal_graph
 from argus.routing.http_client import GuardedHttpClient
 from argus.routing.source_scoring import SourceLifecycleManager, retire_dead_topic_if_needed
 from argus.routing.sources import SourceRegistry
@@ -715,6 +716,38 @@ class SignalWebhookServer:
                     await self._send_json(writer, 400, "Bad Request", {"error": str(exc)[:300]})
                     return
                 await self._send_json(writer, 200, "OK", payload)
+                return
+
+            if method == "GET" and path.startswith("/v1/projects/") and path.endswith("/goal-graph"):
+                raw_pid = path[len("/v1/projects/") : -len("/goal-graph")].strip("/")
+                project_id = unquote(raw_pid)
+                if not project_id or "/" in project_id or ".." in project_id:
+                    await self._send_json(writer, 400, "Bad Request", {"error": "Invalid project_id"})
+                    return
+                graph = load_goal_graph(self._workspace_root, project_id)
+                if graph is None:
+                    await self._send_json(
+                        writer,
+                        404,
+                        "Not Found",
+                        {"error": f"No goal_graph.yaml found for project '{project_id}'"},
+                    )
+                    return
+                bc_vals = query_params.get("backchain")
+                bc_target = bc_vals[0] if bc_vals else None
+                sim_vals = query_params.get("simulate_block") or []
+                sim_targets = [
+                    tok.strip()
+                    for item in sim_vals
+                    for tok in item.split(",")
+                    if tok.strip()
+                ]
+                await self._send_json(
+                    writer,
+                    200,
+                    "OK",
+                    summarize_goal_graph(graph, backchain_target=bc_target, simulate_block=sim_targets),
+                )
                 return
 
             if method == "GET" and path == "/v1/tickets":

@@ -10,6 +10,7 @@ import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -667,13 +668,30 @@ def parse_temporal_anchor(value: Any, *, basis: str) -> TemporalAnchor | None:
             basis=basis,
         )
     except ValueError:
-        return TemporalAnchor(
-            raw_value=raw,
-            normalized_iso=None,
-            precision="unknown",
-            timezone=tz_str,
-            basis=basis,
-        )
+        pass
+
+    # Fallback: RFC-2822 timestamps used by Twitter/SocialData, RSS pubDate, and HTTP Last-Modified.
+    try:
+        rfc_dt = parsedate_to_datetime(raw)
+        if rfc_dt is not None:
+            rfc_tz = str(rfc_dt.tzinfo) if rfc_dt.tzinfo else "unspecified"
+            return TemporalAnchor(
+                raw_value=raw,
+                normalized_iso=rfc_dt.astimezone(UTC).isoformat() if rfc_dt.tzinfo else rfc_dt.isoformat(),
+                precision="second",
+                timezone=rfc_tz,
+                basis=basis,
+            )
+    except (TypeError, ValueError):
+        pass
+
+    return TemporalAnchor(
+        raw_value=raw,
+        normalized_iso=None,
+        precision="unknown",
+        timezone=tz_str,
+        basis=basis,
+    )
 
 
 def _candidate_field_names(configured: Any, defaults: tuple[str, ...]) -> list[str]:

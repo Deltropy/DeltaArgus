@@ -472,6 +472,17 @@
           "title": "Tier",
           "type": "string"
         },
+        "evidence_class": {
+          "default": "primary_registry",
+          "enum": [
+            "official_rule",
+            "primary_registry",
+            "empirical_precedent",
+            "derived_analysis"
+          ],
+          "title": "Evidence Class",
+          "type": "string"
+        },
         "owner_entity_id": {
           "anyOf": [
             {

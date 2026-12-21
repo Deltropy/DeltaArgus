@@ -12,6 +12,7 @@ import yaml
 
 from argus.contracts import ProjectSubscriptions, SnapshotEvent, SubscriptionEdge
 from argus.fast_loop.diff import parse_temporal_anchor, temporal_anchor_to_datetime
+from argus.planning.goal_graph import backchain_constraints, load_goal_graph
 
 
 @dataclass(frozen=True)
@@ -22,6 +23,8 @@ class ProjectWakeup:
     weight: float
     matched_trigger: str
     change_kind: Literal["created", "updated"]
+    impacted_goal_nodes: tuple[str, ...] = ()
+    is_choke_point_impact: bool = False
 
 
 def load_all_subscriptions(workspace_root: Path) -> list[ProjectSubscriptions]:
@@ -169,6 +172,22 @@ class PubSubEventBus:
                     continue
                 if not await self._check_and_mark_cooldown(proj_subs.project_id, edge.topic_id, edge.cooldown_minutes, ts):
                     continue
+                impacted_nodes: tuple[str, ...] = ()
+                is_choke_impact = False
+                graph = load_goal_graph(self._workspace_root, proj_subs.project_id)
+                if graph is not None:
+                    bound = [
+                        n.node_id
+                        for n in graph.nodes
+                        if edge.topic_id in n.monitoring_topic_ids
+                    ]
+                    for r in graph.transitions:
+                        if edge.topic_id in r.monitoring_topic_ids and r.target_node_id not in bound:
+                            bound.append(r.target_node_id)
+                    if bound:
+                        impacted_nodes = tuple(sorted(set(bound)))
+                        chokes = set(backchain_constraints(graph).choke_point_nodes)
+                        is_choke_impact = any(nid in chokes for nid in impacted_nodes)
                 wakeups.append(
                     ProjectWakeup(
                         project_id=proj_subs.project_id,
@@ -177,6 +196,8 @@ class PubSubEventBus:
                         weight=edge.weight,
                         matched_trigger=trigger,
                         change_kind=change_kind,
+                        impacted_goal_nodes=impacted_nodes,
+                        is_choke_point_impact=is_choke_impact,
                     )
                 )
         return wakeups

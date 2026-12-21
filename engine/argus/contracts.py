@@ -233,11 +233,20 @@ class TemporalAnchor(BaseModel):
     basis: str = ""
 
 
+EvidenceClass = Literal[
+    "official_rule",
+    "primary_registry",
+    "empirical_precedent",
+    "derived_analysis",
+]
+
+
 class SourceWeightMeta(BaseModel):
     """Domain-agnostic trust, provenance, and freshness metadata forwarded downstream."""
 
     source_id: str = Field(min_length=1)
     tier: Literal["T1", "T1_5", "T2", "unknown"] = "unknown"
+    evidence_class: EvidenceClass = "primary_registry"
     owner_entity_id: str | None = None
     publisher: str | None = None
     original_source_id: str | None = None
@@ -331,7 +340,13 @@ class FieldContract(BaseModel):
     pattern: str | None = None
 
 
-TopicRole = Literal["upstream_registry", "entity_enrichment", "policy_monitor", "listing_feed"]
+TopicRole = Literal[
+    "upstream_registry",
+    "entity_enrichment",
+    "policy_monitor",
+    "listing_feed",
+    "precedent_persona",
+]
 
 
 class TopicConfig(BaseModel):
@@ -429,3 +444,96 @@ class ExternalSignal(BaseModel):
     priority: TicketPriority = TicketPriority.NORMAL
     payload: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
+
+
+# ---------------------------------------------------------------------------
+# Phase III (A10–A11): Non-linear AND/OR Goal Hypergraph & Reverse-Persona Signals
+# ---------------------------------------------------------------------------
+
+
+GoalNodeKind = Literal["start", "milestone", "method", "gate", "terminal"]
+GoalElementStatus = Literal["active", "blocked", "unverified_precedent", "achieved"]
+
+
+class GoalNode(BaseModel):
+    """A discrete milestone, state, gate, or method node in a project's non-linear GoalGraph."""
+
+    node_id: str = Field(min_length=1, pattern=r"^[a-z0-9_]+$")
+    label: str = Field(min_length=1)
+    kind: GoalNodeKind = "milestone"
+    status: GoalElementStatus = "active"
+    description: str = ""
+    evidence_class: EvidenceClass = "official_rule"
+    monitoring_topic_ids: list[str] = Field(default_factory=list)
+    persona_queries: list[str] = Field(default_factory=list)
+    empirical_support_count: int = Field(default=0, ge=0)
+
+
+class TransitionRule(BaseModel):
+    """AND/OR hyperedge connecting prerequisite nodes to a target milestone node.
+
+    - logic='OR': ANY prerequisite node in `prerequisite_node_ids` suffices to reach `target_node_id`
+      (e.g., B1 / B2 / B3 -> C1).
+    - logic='AND': ALL prerequisite nodes in `prerequisite_node_ids` must hold simultaneously
+      (e.g., C1 AND C2 -> D).
+    """
+
+    rule_id: str = Field(min_length=1)
+    target_node_id: str = Field(min_length=1)
+    prerequisite_node_ids: list[str] = Field(min_length=1)
+    logic: Literal["AND", "OR"] = "OR"
+    method_label: str = ""
+    tradeoffs: str = ""
+    status: GoalElementStatus = "active"
+    evidence_class: EvidenceClass = "official_rule"
+    monitoring_topic_ids: list[str] = Field(default_factory=list)
+    verification_queries: list[str] = Field(default_factory=list)
+    empirical_support_count: int = Field(default=0, ge=0)
+
+
+class BackwardConstraint(BaseModel):
+    """Constraint propagated backward from a downstream gate (e.g. D) to earlier stages (e.g. B/C)."""
+
+    constraint_id: str = Field(min_length=1)
+    origin_node_id: str = Field(min_length=1)
+    constrained_node_ids: list[str] = Field(default_factory=list)
+    condition: str = Field(min_length=1)
+    severity: Literal["hard_blocker", "high_leverage", "advisory"] = "hard_blocker"
+    detection_field: str | None = None
+    monitoring_topic_ids: list[str] = Field(default_factory=list)
+
+
+class GoalGraph(BaseModel):
+    """Autonomous non-linear AND/OR milestone DAG stored at workspace/projects/<project_id>/goal_graph.yaml."""
+
+    project_id: str = Field(min_length=1)
+    goal_summary: str = Field(min_length=1)
+    start_node_id: str = Field(min_length=1)
+    terminal_node_id: str = Field(min_length=1)
+    nodes: list[GoalNode] = Field(min_length=2)
+    transitions: list[TransitionRule] = Field(default_factory=list)
+    backward_constraints: list[BackwardConstraint] = Field(default_factory=list)
+    version: str = Field(default="gg-v1")
+
+
+class AchieverPersonaSignal(BaseModel):
+    """Epistemically isolated empirical precedent mined from people who achieved a downstream stage."""
+
+    signal_id: str = Field(min_length=1)
+    target_stage_id: str = Field(min_length=1)
+    method_node_id: str | None = None
+    observed_path: list[str] = Field(default_factory=list)
+    platform: str = Field(min_length=1)
+    author_id: str = Field(min_length=1)
+    author_handle: str | None = None
+    evidence_url: str = Field(min_length=1)
+    title: str = ""
+    excerpt: str = ""
+    persona_attributes: dict[str, Any] = Field(default_factory=dict)
+    observed_thresholds: list[str] = Field(default_factory=list)
+    tacit_traps: list[str] = Field(default_factory=list)
+    discovered_alternative_hint: str | None = None
+    published_time: TemporalAnchor | None = None
+    freshness_weight: float = Field(default=1.0, ge=0.0, le=1.0)
+    evidence_class: Literal["empirical_precedent"] = "empirical_precedent"
+    tier: Literal["T2", "unknown"] = "T2"

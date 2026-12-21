@@ -192,7 +192,7 @@ uv run python -m argus run-all --auto-heal          # honors failure backoff (--
 ```bash
 # Run persistent Cron scheduler + periodic SourceScout + local async HTTP webhook (default 127.0.0.1:8787)
 # Exposes: GET /health, GET /v1/tickets, GET /v1/sources/scores, GET /v1/candidates,
-#          GET /v1/topics/<topic_id>/history, POST /v1/signals
+#          GET /v1/topics/<topic_id>/history, GET /v1/projects/<project_id>/goal-graph, POST /v1/signals
 uv run python -m argus daemon --webhook-port 8787 --auto-heal --scout-interval-hours 24
 
 # Dispatch an external signal (DeltaWorld knowledge gap / DeltaCassandra VoI / webhook)
@@ -202,6 +202,10 @@ uv run python -m argus dispatch-signal \
 
 # Scan active L2/L3 topics for L0a/L0b downgrade viability (respects RECIPES.md 30-day cooldown)
 uv run python -m argus downgrade-scan --dry-run
+
+# Analyze non-linear AND/OR GoalGraph routes, choke points, and mine social reverse-persona precedents
+uv run python -m argus goal-graph <project_id> --backchain <stage_id> --simulate-block <topic_or_node_id>
+uv run python -m argus mine-personas <project_id> --stage <stage_id> --apply-graph
 
 # Audit dynamic source scorecards, retire dead sources, and proactively scout new/replacement sources
 uv run python -m argus source-scores --retire-check
@@ -229,7 +233,7 @@ uv run ruff check && uv run mypy engine && uv run pytest -q
 
 | Resource | Description |
 | :--- | :--- |
-| [ROADMAP.md](ROADMAP.md) | Argus adaptive & temporal roadmap (A1–A9) & acceptance criteria |
+| [ROADMAP.md](ROADMAP.md) | Argus adaptive, temporal & goal-graph roadmap (A1–A11) & acceptance criteria |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Engineering architecture specification, ADRs & security guardrails |
 | [docs/ECOSYSTEM_CONTRACTS.md](docs/ECOSYSTEM_CONTRACTS.md) | Argus ↔ World ↔ Decision three-layer boundary contract memo |
 | [docs/schemas/snapshot_event.v2.schema.json](docs/schemas/snapshot_event.v2.schema.json) | V2 `SnapshotEvent` JSON Schema (backward-compatible with [V1 Schema](docs/schemas/snapshot_event.v1.schema.json)) |

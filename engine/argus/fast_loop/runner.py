@@ -17,6 +17,7 @@ from argus.contracts import (
     AcquisitionTier,
     ArtifactRef,
     CadenceMeta,
+    EvidenceClass,
     ObservationStatus,
     RetentionPolicy,
     RunReceiptEvent,
@@ -251,6 +252,11 @@ async def run_topic_fast_loop(
     source_entry = source_registry.resolve(source_domain)
     lifecycle = SourceLifecycleManager(db)
     pre_scorecard = await lifecycle.get_scorecard(source_domain, source_registry)
+    ev_class: EvidenceClass = (
+        "empirical_precedent"
+        if topic.role == "precedent_persona" or topic.scope.get("evidence_class") == "empirical_precedent"
+        else ("official_rule" if topic.role == "policy_monitor" else "primary_registry")
+    )
     source_meta = source_registry.to_source_weight_meta(
         source_domain,
         domain_tags=[str(topic.scope.get("region", "global"))],
@@ -258,6 +264,7 @@ async def run_topic_fast_loop(
         update_cadence_hint=topic.schedule_cron,
         source_score=pre_scorecard.score,
         lifecycle_status=pre_scorecard.lifecycle_status,
+        evidence_class=ev_class,
     )
     cadence_meta = await _compute_cadence_meta(db, topic, now=fetched_at)
     store = AppendOnlyStreamStore(db, streams_root)

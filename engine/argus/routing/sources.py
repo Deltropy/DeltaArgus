@@ -8,7 +8,7 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, Field
 
-from argus.contracts import AccessScope, RetentionPolicy, SourceWeightMeta
+from argus.contracts import AccessScope, EvidenceClass, RetentionPolicy, SourceWeightMeta
 
 SourceTier = Literal["T1", "T1_5", "T2", "unknown"]
 SourceLifecycle = Literal["active", "degraded", "quarantined", "retired"]
@@ -155,12 +155,14 @@ class SourceRegistry:
         update_cadence_hint: str | None = None,
         source_score: float | None = None,
         lifecycle_status: SourceLifecycle | None = None,
+        evidence_class: EvidenceClass = "primary_registry",
     ) -> SourceWeightMeta:
         entry = self.resolve(source_or_domain)
         origin = self.canonical_origin(entry.source_id)
         return SourceWeightMeta(
             source_id=entry.source_id,
             tier=entry.tier,
+            evidence_class=evidence_class,
             owner_entity_id=entry.owner_entity_id,
             publisher=entry.publisher,
             original_source_id=origin if origin != entry.source_id.lower() else entry.original_source_id,
