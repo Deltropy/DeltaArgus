@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,6 +18,8 @@ from pydantic import BaseModel, Field
 from argus.contracts import (
     AcquisitionTier,
     BackwardConstraint,
+    ClarificationPlan,
+    ClarifiedGoalBrief,
     FieldContract,
     GoalGraph,
     GoalNode,
@@ -60,6 +63,35 @@ ReconAxis = Literal[
     "api_discovery",
     "achiever_persona",
 ]
+
+CLARIFY_SYSTEM_PROMPT = """You are Argus Intake Strategist (Stage 0: High-VoI Ambiguity Triage).
+Before launching web reconnaissance and building a multi-stage AND/OR GoalGraph, evaluate whether the user's goal statement is missing critical decision-branching variables.
+
+Strict Rules:
+1. Ask ONLY high-Value-of-Information (VoI) questions whose answers will DIRECTLY PRUNE branches, eliminate disqualifiers, or change which official registries/countries/tiers we monitor (e.g., end objective like return vs migrate, exact major/domain, annual budget ceiling, age/timeline constraints, hard geographic/risk preferences).
+2. NEVER ask generic, trivial, or low-impact filler questions. Maximum 5 questions (prefer 3-4 crisp questions).
+3. If the user's prompt ALREADY states concrete constraints across the key branching dimensions, set `"is_sufficient": true` and `"questions": []`.
+4. Write every question, `why_it_matters`, `suggested_options`, and `default_assumption` in the SAME language as the user's goal.
+5. Every `slot_key` MUST be `lowercase_snake_case` (ASCII letters, digits, underscores only).
+
+Output ONLY a single valid ```json ... ``` object matching:
+{
+  "is_sufficient": false,
+  "ambiguity_summary": "1-2 sentence diagnosis of what key branching constraints are missing and how clarifying them prunes the search space.",
+  "known_facts": {"key": "fact already stated by user"},
+  "questions": [
+    {
+      "slot_key": "end_objective",
+      "question": "Crisp question for the user",
+      "why_it_matters": "Concrete explanation of which GoalGraph branches or disqualifiers this answer prunes",
+      "impacted_dimensions": ["route_pruning", "country_selection"],
+      "suggested_options": ["Option A", "Option B", "Option C"],
+      "default_assumption": "Explicit fallback assumption if the user skips this question",
+      "priority": "critical"
+    }
+  ]
+}
+"""
 
 DIVERGE_SYSTEM_PROMPT = """You are DeltaArgus Research Strategist (Stage 1: 4-Axis Divergent Ideation).
 Your job: BEFORE choosing any Topics or webpages, dissect a broad, fuzzy user goal along FOUR orthogonal intelligence axes so the engine escapes superficial blog/listing search and uncovers institutional primary registries, insider taxonomies, asymmetric leverage, and fatal landmines.
@@ -436,6 +468,136 @@ class OnboardingResult:
     divergence_plan: DivergencePlan | None = None
     recon_dossier: ReconDossier | None = None
     goal_graph: GoalGraph | None = None
+    clarification_brief: ClarifiedGoalBrief | None = None
+
+
+_VALID_CLARIFY_PRIORITIES = {"critical", "high", "optional"}
+
+
+def _normalize_clarification_payload(raw_obj: dict[str, Any], original_goal: str) -> dict[str, Any]:
+    questions_out: list[dict[str, Any]] = []
+    seen_slots: set[str] = set()
+    for idx, q in enumerate(raw_obj.get("questions") or [], start=1):
+        if not isinstance(q, dict) or not str(q.get("question") or "").strip():
+            continue
+        slot = _clean_node_id(q.get("slot_key") or f"slot_{idx}")
+        if slot in seen_slots:
+            slot = f"{slot}_{idx}"
+        seen_slots.add(slot)
+        prio = str(q.get("priority") or "high").strip().lower()
+        if prio not in _VALID_CLARIFY_PRIORITIES:
+            prio = "high"
+        opts = [str(o).strip() for o in (q.get("suggested_options") or []) if str(o).strip()][:5]
+        dims = [str(d).strip() for d in (q.get("impacted_dimensions") or []) if str(d).strip()][:5]
+        questions_out.append(
+            {
+                "slot_key": slot,
+                "question": str(q["question"]).strip(),
+                "why_it_matters": str(q.get("why_it_matters") or "Directly affects pathway pruning").strip(),
+                "impacted_dimensions": dims,
+                "suggested_options": opts,
+                "default_assumption": str(q.get("default_assumption") or "Keep all viable branches open").strip(),
+                "priority": prio,
+            }
+        )
+        if len(questions_out) >= 5:
+            break
+
+    known = raw_obj.get("known_facts")
+    return {
+        "original_goal": original_goal,
+        "is_sufficient": bool(raw_obj.get("is_sufficient")) or len(questions_out) == 0,
+        "ambiguity_summary": str(raw_obj.get("ambiguity_summary") or "").strip(),
+        "known_facts": known if isinstance(known, dict) else {},
+        "questions": questions_out,
+    }
+
+
+def compose_clarified_brief(
+    plan: ClarificationPlan,
+    answers: Mapping[str, str] | None = None,
+) -> ClarifiedGoalBrief:
+    """Combine original goal, user answers, and explicit default assumptions into an enriched Stage-1 brief."""
+    raw_answers = answers or {}
+    answered: dict[str, str] = {}
+    assumptions: dict[str, str] = {}
+
+    for idx, q in enumerate(plan.questions, start=1):
+        val = raw_answers.get(q.slot_key)
+        if val is None:
+            val = raw_answers.get(str(idx))
+        cleaned = str(val).strip() if val is not None else ""
+        if cleaned:
+            answered[q.slot_key] = cleaned
+        else:
+            assumptions[q.slot_key] = q.default_assumption
+
+    # Preserve any extra custom slots supplied directly by the caller.
+    known_slots = {q.slot_key for q in plan.questions}
+    for k, v in raw_answers.items():
+        ks = _clean_node_id(k)
+        vs = str(v).strip()
+        if vs and ks not in known_slots and not k.isdigit():
+            answered[ks] = vs
+
+    parts = [plan.original_goal.strip()]
+    if answered:
+        lines = "\n".join(f"- {k}: {v}" for k, v in answered.items())
+        parts.append(f"\n[Confirmed User Constraints — MUST prune incompatible branches]\n{lines}")
+    if assumptions:
+        lines = "\n".join(f"- {k}: {v}" for k, v in assumptions.items())
+        parts.append(f"\n[Explicit Default Assumptions for Unspecified Slots]\n{lines}")
+
+    return ClarifiedGoalBrief(
+        original_goal=plan.original_goal,
+        answered_slots=answered,
+        explicit_assumptions=assumptions,
+        enriched_goal_text="\n".join(parts),
+    )
+
+
+def _backfill_goal_graph_persona_queries(
+    graph: GoalGraph,
+    plan: DivergencePlan | None,
+) -> GoalGraph:
+    """Propagate Stage-1 AchieverPersonaHypothesis social_queries onto matching GoalGraph nodes."""
+    if plan is None or not plan.achiever_personas:
+        return graph
+
+    nodes = [n.model_copy(deep=True) for n in graph.nodes]
+    by_id = {n.node_id: n for n in nodes}
+
+    for ap in plan.achiever_personas:
+        queries = [q.strip() for q in ap.social_queries if q.strip()]
+        if not queries:
+            continue
+        stage_low = ap.target_stage.strip().lower()
+        stage_tokens = {tok for tok in re.split(r"[^a-z0-9]+", stage_low) if len(tok) >= 3}
+
+        matched_nodes: list[GoalNode] = []
+        if stage_low in by_id:
+            matched_nodes.append(by_id[stage_low])
+        else:
+            scored: list[tuple[int, GoalNode]] = []
+            for n in nodes:
+                if n.node_id == graph.start_node_id:
+                    continue
+                ntext = f"{n.node_id} {n.label}".lower()
+                overlap = sum(1 for tok in stage_tokens if tok in ntext)
+                if overlap > 0:
+                    scored.append((overlap, n))
+            if scored:
+                scored.sort(key=lambda pair: (-pair[0], pair[1].node_id))
+                matched_nodes.append(scored[0][1])
+            elif graph.terminal_node_id in by_id:
+                matched_nodes.append(by_id[graph.terminal_node_id])
+
+        for target_node in matched_nodes:
+            for q in queries:
+                if q not in target_node.persona_queries:
+                    target_node.persona_queries.append(q)
+
+    return graph.model_copy(update={"nodes": nodes})
 
 
 _VALID_TRIGGERS = {"material_diff", "new_item", "threshold_crossed", "policy_change"}
@@ -722,19 +884,26 @@ def _extract_registrable_domain(hostname: str) -> str:
     return ".".join(parts[-2:])
 
 
+_URL_YEAR_RE = re.compile(r"(?:^|[^0-9])(19\d{2}|20\d{2})(?:[^0-9]|$)")
+
+
 def _score_hit_authority(
     hit: SearchHit,
     preferred_domains: list[str],
     *,
     prefer_portals: bool = False,
+    reference_year: int | None = None,
 ) -> tuple[int, int, int, float]:
     parsed = urlsplit(hit.url)
     host = (parsed.hostname or "").lower()
     path = parsed.path.lower()
     full = f"{host}{path}"
     pref_match = 1 if any(host.endswith(d.lower().lstrip("*.")) or d.lower().lstrip("*.") in host for d in preferred_domains) else 0
-    # Strongly prefer live HTML/API portals over stale FOI PDF dumps or binary documents.
-    is_stale_or_pdf = path.endswith(".pdf") or "/foi/" in path or "/files/2020/" in path or "/files/2021/" in path
+    # Dynamically penalize PDFs, FOI dumps, and archive documents carrying stale years (> 3 years old).
+    ref_yr = reference_year or datetime.now(UTC).year
+    years = [int(m.group(1)) for m in _URL_YEAR_RE.finditer(path)]
+    is_stale_year = bool(years) and max(years) < (ref_yr - 3)
+    is_stale_or_pdf = path.endswith(".pdf") or "/foi/" in path or is_stale_year
     page_quality = 0 if is_stale_or_pdf else 1
     portal_rank = 0
     if prefer_portals:
@@ -770,7 +939,8 @@ class ProjectArchitect:
         temperature: float = 0.2,
         prefer_thinking: bool = True,
     ) -> tuple[dict[str, Any], float]:
-        """Run LLM JSON call with automatic 16k non-thinking fallback if reasoning hits max_tokens."""
+        """Run LLM JSON call with max_tokens fallback and single syntax-error retry on malformed JSON."""
+        total_cost = 0.0
         if not prefer_thinking:
             reply = await self._llm.chat(
                 purpose=purpose,
@@ -781,30 +951,69 @@ class ProjectArchitect:
                 thinking=False,
                 attempt_tag="nothink-16k",
             )
-            return _extract_raw_json(reply.content), reply.cost_usd
+            total_cost += reply.cost_usd
+        else:
+            try:
+                reply = await self._llm.chat(
+                    purpose=purpose,
+                    system=system,
+                    user=user,
+                    temperature=temperature,
+                    max_tokens=16384,
+                    attempt_tag="think",
+                )
+                total_cost += reply.cost_usd
+            except ProviderRejectedError as exc:
+                if "finish_reason=length" not in str(exc):
+                    raise
+                reply = await self._llm.chat(
+                    purpose=purpose,
+                    system=system,
+                    user=user,
+                    temperature=temperature,
+                    max_tokens=16384,
+                    thinking=False,
+                    attempt_tag="nothink-fallback-16k",
+                )
+                total_cost += reply.cost_usd
 
         try:
-            reply = await self._llm.chat(
-                purpose=purpose,
-                system=system,
-                user=user,
-                temperature=temperature,
-                max_tokens=16384,
-                attempt_tag="think",
+            return _extract_raw_json(reply.content), round(total_cost, 6)
+        except (ValueError, TypeError) as exc:
+            retry_user = (
+                f"{user}\n\n"
+                f"CRITICAL JSON SYNTAX REMINDER (previous attempt failed with `{str(exc)[:160]}`): "
+                "Output STRICTLY valid RFC-8259 JSON inside a single ```json ... ``` block. "
+                "NEVER put unescaped ASCII double quotes (\") inside string values (especially inside "
+                "`strategic_notes` markdown) — use 『』 or single quotes or \\\" instead."
             )
-        except ProviderRejectedError as exc:
-            if "finish_reason=length" not in str(exc):
-                raise
-            reply = await self._llm.chat(
+            retry_reply = await self._llm.chat(
                 purpose=purpose,
                 system=system,
-                user=user,
-                temperature=temperature,
+                user=retry_user,
+                temperature=max(0.0, temperature - 0.1),
                 max_tokens=16384,
                 thinking=False,
-                attempt_tag="nothink-fallback-16k",
+                attempt_tag="json-syntax-retry",
             )
-        return _extract_raw_json(reply.content), reply.cost_usd
+            total_cost += retry_reply.cost_usd
+            return _extract_raw_json(retry_reply.content), round(total_cost, 6)
+
+    async def triage_clarification(self, user_goal: str) -> tuple[ClarificationPlan, float]:
+        """Stage 0: Identify up to 5 high-VoI branching questions before running expensive recon."""
+        user_msg = (
+            f"User Goal:\n{user_goal.strip()}\n\n"
+            f"Evaluate whether key branching constraints are missing and output the ClarificationPlan JSON."
+        )
+        raw, cost = await self._chat_json_resilient(
+            purpose="project_architect_clarify",
+            system=CLARIFY_SYSTEM_PROMPT,
+            user=user_msg,
+            temperature=0.1,
+            prefer_thinking=False,
+        )
+        normalized = _normalize_clarification_payload(raw, user_goal.strip())
+        return ClarificationPlan.model_validate(normalized), cost
 
     async def diverge_hypotheses(self, user_goal: str) -> tuple[DivergencePlan, float]:
         """Stage 1: 4-Axis Divergent Ideation producing testable upstream/taxonomy/proxy/disqualifier hypotheses."""
@@ -1088,21 +1297,49 @@ class ProjectArchitect:
         *,
         write_workspace: bool = True,
         enable_recon: bool = True,
+        clarification_plan: ClarificationPlan | None = None,
+        clarification_answers: Mapping[str, str] | None = None,
     ) -> OnboardingResult:
-        """End-to-end onboarding: Diverge -> Live L1 Recon -> Converge -> materialize YAML -> enqueue tickets."""
+        """End-to-end onboarding: [Stage 0 Brief] -> Diverge -> Live L1 Recon -> Converge -> materialize YAML."""
         total_cost = 0.0
         plan: DivergencePlan | None = None
         recon: ReconDossier | None = None
+        clarified_brief: ClarifiedGoalBrief | None = None
+        effective_goal = user_goal
+
+        if clarification_plan is not None:
+            clarified_brief = compose_clarified_brief(clarification_plan, clarification_answers)
+            effective_goal = clarified_brief.enriched_goal_text
+        elif clarification_answers:
+            synthetic_plan = ClarificationPlan(
+                original_goal=user_goal.strip(),
+                is_sufficient=True,
+                questions=[],
+            )
+            clarified_brief = compose_clarified_brief(synthetic_plan, clarification_answers)
+            effective_goal = clarified_brief.enriched_goal_text
 
         if enable_recon:
-            plan, c1 = await self.diverge_hypotheses(user_goal)
+            plan, c1 = await self.diverge_hypotheses(effective_goal)
             total_cost += c1
             recon = await self.run_live_recon(plan)
-            blueprint, c2 = await self.converge_blueprint(user_goal, plan=plan, recon=recon)
+            blueprint, c2 = await self.converge_blueprint(effective_goal, plan=plan, recon=recon)
             total_cost += c2
         else:
-            blueprint, c2 = await self.converge_blueprint(user_goal)
+            blueprint, c2 = await self.converge_blueprint(effective_goal)
             total_cost += c2
+
+        if clarified_brief is not None:
+            merged_constraints = dict(blueprint.project.constraints)
+            if clarified_brief.answered_slots:
+                merged_constraints["confirmed_answers"] = dict(clarified_brief.answered_slots)
+            if clarified_brief.explicit_assumptions:
+                merged_constraints["explicit_assumptions"] = dict(clarified_brief.explicit_assumptions)
+            blueprint = blueprint.model_copy(
+                update={
+                    "project": blueprint.project.model_copy(update={"constraints": merged_constraints})
+                }
+            )
 
         existing_ids = {p.parent.name for p in (self._workspace_root / "topics").glob("*/topic.yaml")}
 
@@ -1217,11 +1454,13 @@ class ProjectArchitect:
                 )
             )
             if not validate_goal_graph(candidate_graph):
-                resolved_graph = candidate_graph
+                resolved_graph = _backfill_goal_graph_persona_queries(candidate_graph, plan)
         elif resolved_graph is not None:
             resolved_graph = attach_root_entry_transitions(resolved_graph)
             if validate_goal_graph(resolved_graph):
                 resolved_graph = None
+            else:
+                resolved_graph = _backfill_goal_graph_persona_queries(resolved_graph, plan)
 
         known_after = existing_ids | set(created_topics)
         valid_edges = [e for e in blueprint.subscriptions if e.topic_id in known_after]
@@ -1257,4 +1496,5 @@ class ProjectArchitect:
             divergence_plan=plan,
             recon_dossier=recon,
             goal_graph=resolved_graph,
+            clarification_brief=clarified_brief,
         )

@@ -74,6 +74,101 @@ _ALT_HINT_RE = re.compile(
     r"(?:instead of[^.!?\n]{3,60}|alternative(?:ly)?[,:\s]+([^.!?\n]{4,70})|workaround[,:\s]+([^.!?\n]{4,70})|bypass(?:ed|ing)?\s+([^.!?\n]{4,60})|(?:曲线|绕过|替代路径|换成了|改走)([^。；;\n]{4,50}))",
     re.IGNORECASE,
 )
+_PROMO_AGENCY_RE = re.compile(
+    r"(?:内容疑似\s*AI\s*生成|金牌服务|留学(?:中心|机构|顾问|体验中心|咨询|保录)|免费(?:评估|咨询|规划|领取)|"
+    r"保录取|包签证|加微信|添加微信|\bvx\s*[:：]|公众号【[^】]{2,30}】|"
+    r"\b(?:book\s+a\s+free\s+consultation|migration\s+agenc(?:y|ies)|education\s+consultan(?:cy|t)|"
+    r"congratulations\s+to\s+our\s+client|contact\s+our\s+(?:team|agents?)|dm\s+us\s+for\s+a\s+quote)\b)",
+    re.IGNORECASE,
+)
+
+
+def is_promotional_or_ai_slop(title: str, snippet: str, url: str) -> bool:
+    """Detect broker/agency marketing posts, LinkedIn company promo pages, and AI-generated SEO columns."""
+    combined = f"{title}\n{snippet}"
+    if _PROMO_AGENCY_RE.search(combined):
+        return True
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").lower().removeprefix("www.")
+    path = parsed.path.lower()
+    return host == "linkedin.com" and path.startswith("/company/")
+
+
+_REGION_TOKENS: dict[str, tuple[str, ...]] = {
+    "AU": (
+        "australia",
+        "australian",
+        "澳洲",
+        "澳大利亚",
+        "悉尼",
+        "墨尔本",
+        "布里斯班",
+        "阿德莱德",
+        "珀斯",
+        "塔州",
+        "tafe",
+        "cricos",
+        "teqsa",
+        "anzsco",
+        "485",
+        "189",
+        "190",
+        "491",
+        "subclass 500",
+        "caaw",
+    ),
+    "NZ": (
+        "new zealand",
+        "新西兰",
+        "nzqa",
+        "奥克兰",
+        "惠灵顿",
+        "pswv",
+        "green list",
+        "nzqf",
+    ),
+    "US": (
+        "united states",
+        "usa",
+        "h1b",
+        "h-1b",
+        "f1 visa",
+        "opt",
+        "fda",
+        "美国",
+        "美本",
+        "美研",
+        "北美",
+    ),
+    "UK": ("united kingdom", "britain", "英国", "ucas", "英本", "英硕", "g5"),
+    "DE": ("germany", "german", "德国", "daad", "aps", "德本", "德硕"),
+    "CA": ("canada", "canadian", "加拿大", "ee", "pgwp", "加本"),
+}
+
+
+def detect_regions(text: str) -> set[str]:
+    low = text.lower()
+    found: set[str] = set()
+    for reg, toks in _REGION_TOKENS.items():
+        for tok in toks:
+            if tok.isascii() and len(tok) <= 3:
+                if re.search(rf"\b{re.escape(tok)}\b", low):
+                    found.add(reg)
+                    break
+            elif tok in low:
+                found.add(reg)
+                break
+    return found
+
+
+def is_offtopic_region(title: str, snippet: str, target_regions: set[str]) -> bool:
+    """Drop posts anchored exclusively to a foreign region outside the GoalGraph's target regions."""
+    if not target_regions:
+        return False
+    post_regions = detect_regions(f"{title}\n{snippet}")
+    if not post_regions:
+        return False
+    return post_regions.isdisjoint(target_regions)
 
 
 @dataclass(frozen=True)
@@ -87,6 +182,8 @@ class PersonaCohortReport:
     raw_hits_count: int
     independent_authors_count: int
     avg_freshness_weight: float
+    filtered_promo_count: int = 0
+    filtered_offtopic_count: int = 0
     evidence_class: str = "empirical_precedent"
     signals: list[AchieverPersonaSignal] = field(default_factory=list)
     top_thresholds: list[str] = field(default_factory=list)
@@ -300,6 +397,9 @@ class PersonaPrecedentMiner:
         raw_signals: list[AchieverPersonaSignal] = []
         queries_run = 0
         raw_hits_count = 0
+        filtered_promo_count = 0
+        filtered_offtopic_count = 0
+        target_regions = detect_regions(f"{graph.goal_summary}\n{stage_label}")
 
         for q in queries[:3]:
             queries_run += 1
@@ -321,6 +421,12 @@ class PersonaPrecedentMiner:
                 try:
                     posts, _ = await self._socialdata.search_tweets(q, search_type="Top")
                     for post in posts[:max_results_per_query]:
+                        if is_promotional_or_ai_slop(post.author_name, post.text, post.url):
+                            filtered_promo_count += 1
+                            continue
+                        if is_offtopic_region(post.author_name, post.text, target_regions):
+                            filtered_offtopic_count += 1
+                            continue
                         raw_hits_count += 1
                         pub_t = (
                             parse_temporal_anchor(post.created_at, basis="socialdata.tweet_created_at")
@@ -366,6 +472,12 @@ class PersonaPrecedentMiner:
                 if not host or is_domain_in_set(host, HARD_SPAM_DOMAINS):
                     continue
                 if not is_domain_in_set(host, SOCIAL_PRECEDENT_DOMAINS):
+                    continue
+                if is_promotional_or_ai_slop(hit.title, hit.snippet, hit.url):
+                    filtered_promo_count += 1
+                    continue
+                if is_offtopic_region(hit.title, hit.snippet, target_regions):
+                    filtered_offtopic_count += 1
                     continue
                 raw_hits_count += 1
                 platform, author_id, handle = _infer_platform_and_author(hit.url, hit.title)
@@ -428,6 +540,8 @@ class PersonaPrecedentMiner:
             raw_hits_count=raw_hits_count,
             independent_authors_count=len(deduped),
             avg_freshness_weight=avg_fw,
+            filtered_promo_count=filtered_promo_count,
+            filtered_offtopic_count=filtered_offtopic_count,
             signals=deduped,
             top_thresholds=top_thresholds[:8],
             top_tacit_traps=top_traps[:8],
@@ -444,6 +558,8 @@ def cohort_report_to_dict(report: PersonaCohortReport) -> dict[str, Any]:
         "evidence_class": report.evidence_class,
         "queries_run": report.queries_run,
         "raw_hits_count": report.raw_hits_count,
+        "filtered_promo_count": report.filtered_promo_count,
+        "filtered_offtopic_count": report.filtered_offtopic_count,
         "independent_authors_count": report.independent_authors_count,
         "avg_freshness_weight": report.avg_freshness_weight,
         "top_thresholds": report.top_thresholds,

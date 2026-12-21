@@ -19,6 +19,9 @@ dependencies = [
     "lxml>=5.3.0",
 ]
 
+[project.scripts]
+argus = "argus.cli:main"
+
 [project.optional-dependencies]
 l2 = [
     "scrapling>=0.3.0",

@@ -161,7 +161,7 @@ Argus/
 
 ---
 
-## 快速开始
+## 快速开始（开箱即用）
 
 环境要求：**Python 3.12+** 与 [`uv`](https://docs.astral.sh/uv/)。
 
@@ -171,20 +171,21 @@ git clone https://github.com/Deltropy/DeltaArgus.git
 cd DeltaArgus
 uv sync --extra dev
 
-# 2. 配置 .env（必填 LLM_API_KEY；TAVILY / FIRECRAWL / JINA / SOCIALDATA 按需选配）
-# 检查模型与多引擎连通性（支持零 Key 的 Exa Keyless、AIHOT 与 Jina 兜底）
-uv run python -m argus check-providers
+# 2. 运行首次引导向导（配置 .env 模型预设、初始化 SQLite 并做环境体检）
+uv run argus init          # 随时可运行 `uv run argus doctor` 检查运行状态
+uv run argus check-providers
 
-# 3. 消费侧：输入宽泛调研目标，自动执行三阶段发散-侦察-收敛并生成 Topics & Tickets
-uv run python -m argus onboard-project "你的调研目标与约束条件"
+# 3. 消费侧：Stage-0 高分叉澄清提问，随后自动执行五轴发散-侦察-收敛并生成 Topics、GoalGraph 与 Tickets
+uv run argus clarify "你的宽泛调研目标"
+uv run argus onboard-project "你的调研目标与约束条件" --interactive
 
 # 4. 生产侧：自主探测、生成脚本、沙盒验证并原子提交
-uv run python -m argus create-topic <topic_id>
-uv run python -m argus extend-topic <topic_id> "补充过滤或富化规则"
+uv run argus create-topic <topic_id>
+uv run argus extend-topic <topic_id> "补充过滤或富化规则"
 
 # 5. 快循环：独立子进程沙盒 + HTTP 304 + V2 Outbox & 原件溯源落盘
-uv run python -m argus run-topic <topic_id>
-uv run python -m argus run-all --auto-heal          # 默认遵守失败退避窗口（--force 可强制覆盖）
+uv run argus run-topic <topic_id>
+uv run argus run-all --auto-heal          # 默认遵守失败退避窗口（--force 可强制覆盖）
 ```
 
 ### 常用运维与集成命令
@@ -192,7 +193,8 @@ uv run python -m argus run-all --auto-heal          # 默认遵守失败退避�
 ```bash
 # 常驻 Cron 调度 + 周期性 SourceScout 巡检 + 本地异步 HTTP Webhook（默认 127.0.0.1:8787）
 # 提供：GET /health、GET /v1/tickets、GET /v1/sources/scores、GET /v1/candidates、
-#       GET /v1/topics/<topic_id>/history、GET /v1/projects/<project_id>/goal-graph、POST /v1/signals
+#       GET /v1/topics/<topic_id>/history、GET /v1/projects/<project_id>/goal-graph、
+#       POST /v1/clarify、POST /v1/signals
 uv run python -m argus daemon --webhook-port 8787 --auto-heal --scout-interval-hours 24
 
 # 注入外部信号（DeltaWorld 知识缺口 / DeltaCassandra VoI / Webhook）
@@ -233,7 +235,7 @@ uv run ruff check && uv run mypy engine && uv run pytest -q
 
 | 文档 / 资产 | 说明 |
 | :--- | :--- |
-| [ROADMAP.md](ROADMAP.md) | Argus 自适应、时间知识库与目标路径图路线图（A1–A11）与验收清单 |
+| [ROADMAP.md](ROADMAP.md) | Argus 自适应、时间知识库、目标路径图、澄清闸门与开箱体验路线图（A1–A13） |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 工程技术规格、架构决策记录（ADRs）与安全护栏 |
 | [docs/ECOSYSTEM_CONTRACTS.md](docs/ECOSYSTEM_CONTRACTS.md) | Argus ↔ World ↔ Decision 三层生态边界契约备忘 |
 | [docs/schemas/snapshot_event.v2.schema.json](docs/schemas/snapshot_event.v2.schema.json) | V2 `SnapshotEvent` 标准 JSON Schema（兼容 [V1 Schema](docs/schemas/snapshot_event.v1.schema.json)） |

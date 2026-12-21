@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import os
+import sys
 import uuid
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -27,6 +28,7 @@ from argus.fast_loop.downgrade import run_downgrade_scan
 from argus.fast_loop.event_bus import load_all_subscriptions
 from argus.fast_loop.runner import load_topic_config, run_topic_fast_loop
 from argus.fast_loop.scheduler import run_all_active_topics
+from argus.onboarding import run_doctor, run_init
 from argus.planning.goal_graph import (
     load_goal_graph,
     merge_precedent_signals_into_graph,
@@ -355,7 +357,39 @@ async def _cmd_create_topic(
         await db.close()
 
 
-async def _cmd_onboard_project(repo_root: Path, goal: str) -> int:
+async def _cmd_clarify(repo_root: Path, goal: str) -> int:
+    settings = ArgusSettings.from_env(repo_root)
+    if not settings.llm_api_key:
+        raise RuntimeError("LLM_API_KEY is required in .env to run Stage-0 Clarification")
+    db = await open_db(repo_root / "data" / "argus.db")
+    try:
+        ledger = PaidReceiptLedger(db)
+        llm = OpenAICompatLLM(
+            base_url=settings.llm_base_url,
+            api_key=settings.llm_api_key,
+            model=settings.llm_model,
+            ledger=ledger,
+        )
+        architect = ProjectArchitect(workspace_root=repo_root / "workspace", llm=llm)
+        plan, cost = await architect.triage_clarification(goal)
+        out = {
+            "status": "sufficient" if plan.is_sufficient else "needs_clarification",
+            "llm_cost_usd": round(cost, 6),
+            "plan": plan.model_dump(mode="json"),
+        }
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 0
+    finally:
+        await db.close()
+
+
+async def _cmd_onboard_project(
+    repo_root: Path,
+    goal: str,
+    *,
+    interactive: bool = False,
+    answers: dict[str, str] | None = None,
+) -> int:
     settings = ArgusSettings.from_env(repo_root)
     if not settings.llm_api_key:
         raise RuntimeError("LLM_API_KEY is required in .env to run Project Architect")
@@ -377,17 +411,54 @@ async def _cmd_onboard_project(repo_root: Path, goal: str) -> int:
             tavily=search_router,
             mailbox=mailbox,
         )
-        res = await architect.onboard(goal, write_workspace=True)
+
+        clarify_plan = None
+        clarify_cost = 0.0
+        collected_answers: dict[str, str] = dict(answers or {})
+        if interactive:
+            clarify_plan, clarify_cost = await architect.triage_clarification(goal)
+            if not clarify_plan.is_sufficient and clarify_plan.questions:
+                print(
+                    f"\n[Argus Stage-0 Clarification] {clarify_plan.ambiguity_summary}\n"
+                    "Press Enter on any question to accept its explicit default assumption.\n",
+                    file=sys.stderr,
+                )
+                for idx, q in enumerate(clarify_plan.questions, start=1):
+                    if q.slot_key in collected_answers:
+                        continue
+                    print(f"{idx}. [{q.priority}] {q.question}", file=sys.stderr)
+                    print(f"   Why: {q.why_it_matters}", file=sys.stderr)
+                    if q.suggested_options:
+                        print(f"   Options: {' | '.join(q.suggested_options)}", file=sys.stderr)
+                    print(f"   Default if skipped: {q.default_assumption}", file=sys.stderr)
+                    try:
+                        raw_ans = input("   Your answer: ").strip()
+                    except EOFError:
+                        raw_ans = ""
+                    if raw_ans:
+                        collected_answers[q.slot_key] = raw_ans
+
+        res = await architect.onboard(
+            goal,
+            write_workspace=True,
+            clarification_plan=clarify_plan,
+            clarification_answers=collected_answers or None,
+        )
         role_map = {t.topic_id: (t.role, t.upstream_topic_id) for t in res.blueprint.new_topics}
         out = {
             "project_id": res.project_id,
             "name": res.blueprint.project.name,
+            "clarification": (
+                res.clarification_brief.model_dump(mode="json")
+                if res.clarification_brief is not None
+                else None
+            ),
             "recon_queries_run": len(res.recon_dossier.items) if res.recon_dossier else 0,
             "recon_hits_count": res.recon_dossier.total_hits() if res.recon_dossier else 0,
             "reused_topics": res.reused_topics,
             "created_topics": res.created_topics,
             "enqueued_tickets": res.enqueued_tickets,
-            "llm_cost_usd": res.llm_cost_usd,
+            "llm_cost_usd": round(res.llm_cost_usd + clarify_cost, 6),
             "goal_graph": (
                 summarize_goal_graph(res.goal_graph)
                 if res.goal_graph is not None
@@ -433,7 +504,7 @@ async def _cmd_run_all(repo_root: Path, *, auto_heal: bool = False, force: bool 
         )
         engineer = None
         if auto_heal and settings.llm_api_key:
-            llm = OpenAICompatLLM(
+            llm_shared = OpenAICompatLLM(
                 base_url=settings.llm_base_url,
                 api_key=settings.llm_api_key,
                 model=settings.llm_model,
@@ -450,7 +521,7 @@ async def _cmd_run_all(repo_root: Path, *, auto_heal: bool = False, force: bool 
             engineer = TopicEngineer(
                 repo_root=repo_root,
                 prober=prober,
-                patcher=LLMPatchGenerator(llm, workspace_root=repo_root / "workspace"),
+                patcher=LLMPatchGenerator(llm_shared, workspace_root=repo_root / "workspace"),
                 http_client=http_client,
             )
         report = await run_all_active_topics(
@@ -715,27 +786,35 @@ async def _cmd_daemon(
             else None
         )
         engineer = None
-        if auto_heal and settings.llm_api_key:
-            llm = OpenAICompatLLM(
+        clarifier = None
+        if settings.llm_api_key:
+            llm_shared = OpenAICompatLLM(
                 base_url=settings.llm_base_url,
                 api_key=settings.llm_api_key,
                 model=settings.llm_model,
                 ledger=ledger,
             )
-            prober = _build_live_prober(
-                repo_root,
-                http_client=http_client,
-                search_router=search_router,
-                firecrawl=firecrawl,
-                jina=jina,
-                registry=registry,
+            clarifier = ProjectArchitect(
+                workspace_root=repo_root / "workspace",
+                llm=llm_shared,
+                tavily=search_router,
+                mailbox=mailbox,
             )
-            engineer = TopicEngineer(
-                repo_root=repo_root,
-                prober=prober,
-                patcher=LLMPatchGenerator(llm, workspace_root=repo_root / "workspace"),
-                http_client=http_client,
-            )
+            if auto_heal:
+                prober = _build_live_prober(
+                    repo_root,
+                    http_client=http_client,
+                    search_router=search_router,
+                    firecrawl=firecrawl,
+                    jina=jina,
+                    registry=registry,
+                )
+                engineer = TopicEngineer(
+                    repo_root=repo_root,
+                    prober=prober,
+                    patcher=LLMPatchGenerator(llm_shared, workspace_root=repo_root / "workspace"),
+                    http_client=http_client,
+                )
 
         if once:
             report = await run_daemon_tick(
@@ -759,6 +838,7 @@ async def _cmd_daemon(
             http_client=http_client,
             engineer=engineer,
             scout=scout,
+            clarifier=clarifier,
             auto_heal=auto_heal,
             poll_interval_sec=poll_interval,
             scout_interval_hours=scout_interval_hours,
@@ -1030,8 +1110,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=_default_repo_root(), help="Repository root directory")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_onboard = sub.add_parser("onboard-project", help="Run Project Architect to decompose a broad goal into Topics & Tickets")
+    p_init = sub.add_parser("init", help="Interactive first-run setup wizard (.env, SQLite DB, workspace health check)")
+    p_init.add_argument("--non-interactive", action="store_true", help="Initialize defaults without prompting")
+    p_init.add_argument("--preset", choices=["deepseek", "openai", "openrouter", "ollama"], default=None)
+    p_init.add_argument("--llm-base-url", default=None)
+    p_init.add_argument("--llm-model", default=None)
+    p_init.add_argument("--llm-api-key", default=None)
+    p_init.add_argument("--tavily-api-key", default=None)
+
+    sub.add_parser("doctor", help="Zero-cost environment, .env, SQLite, workspace, and source health diagnostics")
+
+    p_clarify = sub.add_parser("clarify", help="Run Stage-0 High-VoI ambiguity triage to produce 3-5 branching clarification questions")
+    p_clarify.add_argument("goal", help="Natural-language research goal to evaluate before onboarding")
+
+    p_onboard = sub.add_parser("onboard-project", help="Run Project Architect to decompose a broad goal into Topics, GoalGraph & Tickets")
     p_onboard.add_argument("goal", help="Natural-language research goal and user background")
+    p_onboard.add_argument("--interactive", action="store_true", help="Run Stage-0 High-VoI interactive Q&A before Stage 1")
+    p_onboard.add_argument("--answers-json", default=None, help="JSON object of pre-supplied clarification slot answers")
+    p_onboard.add_argument("--answers-file", type=Path, default=None, help="Path to JSON file of clarification slot answers")
+    p_onboard.add_argument("--no-clarify", action="store_true", help="Skip Stage-0 clarification even in interactive wrappers")
 
     p_run = sub.add_parser("run-topic", help="Execute a Topic's deterministic L0 fast loop")
     p_run.add_argument("topic_id", help="Topic ID under workspace/topics/")
@@ -1145,8 +1242,44 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     root = args.root.resolve()
+    if args.command == "init":
+        init_res = asyncio.run(
+            run_init(
+                root,
+                non_interactive=args.non_interactive,
+                preset=args.preset,
+                llm_base_url=args.llm_base_url,
+                llm_model=args.llm_model,
+                llm_api_key=args.llm_api_key,
+                tavily_api_key=args.tavily_api_key,
+            )
+        )
+        print(json.dumps(init_res, ensure_ascii=False, indent=2))
+        return 0
+    if args.command == "doctor":
+        doc_res = asyncio.run(run_doctor(root))
+        print(json.dumps(doc_res, ensure_ascii=False, indent=2))
+        return 0 if doc_res["overall_status"] != "error" else 2
+    if args.command == "clarify":
+        return asyncio.run(_cmd_clarify(root, args.goal))
     if args.command == "onboard-project":
-        return asyncio.run(_cmd_onboard_project(root, args.goal))
+        supplied_answers: dict[str, str] = {}
+        if args.answers_file is not None:
+            raw_af = json.loads(args.answers_file.read_text(encoding="utf-8"))
+            if isinstance(raw_af, dict):
+                supplied_answers.update({str(k): str(v) for k, v in raw_af.items()})
+        if args.answers_json:
+            raw_aj = json.loads(args.answers_json)
+            if isinstance(raw_aj, dict):
+                supplied_answers.update({str(k): str(v) for k, v in raw_aj.items()})
+        return asyncio.run(
+            _cmd_onboard_project(
+                root,
+                args.goal,
+                interactive=(bool(args.interactive) and not bool(args.no_clarify)),
+                answers=supplied_answers or None,
+            )
+        )
     if args.command == "run-topic":
         return asyncio.run(_cmd_run_topic(root, args.topic_id))
     if args.command == "run-all":

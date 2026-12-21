@@ -537,3 +537,39 @@ class AchieverPersonaSignal(BaseModel):
     freshness_weight: float = Field(default=1.0, ge=0.0, le=1.0)
     evidence_class: Literal["empirical_precedent"] = "empirical_precedent"
     tier: Literal["T2", "unknown"] = "T2"
+
+
+# ---------------------------------------------------------------------------
+# Phase IV (A12): Stage-0 High-VoI Intake Clarification Gate
+# ---------------------------------------------------------------------------
+
+
+class ClarificationQuestion(BaseModel):
+    """A single high-Value-of-Information question whose answer prunes or reshapes GoalGraph branches."""
+
+    slot_key: str = Field(min_length=1, pattern=r"^[a-z0-9_]+$")
+    question: str = Field(min_length=1)
+    why_it_matters: str = Field(min_length=1)
+    impacted_dimensions: list[str] = Field(default_factory=list)
+    suggested_options: list[str] = Field(default_factory=list)
+    default_assumption: str = Field(min_length=1)
+    priority: Literal["critical", "high", "optional"] = "high"
+
+
+class ClarificationPlan(BaseModel):
+    """Result of Stage-0 ambiguity triage before launching expensive Stage 1-3 onboarding."""
+
+    original_goal: str = Field(min_length=1)
+    is_sufficient: bool = False
+    ambiguity_summary: str = ""
+    known_facts: dict[str, Any] = Field(default_factory=dict)
+    questions: list[ClarificationQuestion] = Field(default_factory=list, max_length=5)
+
+
+class ClarifiedGoalBrief(BaseModel):
+    """Structured goal brief combining original goal, user-supplied answers, and explicit fallback assumptions."""
+
+    original_goal: str = Field(min_length=1)
+    answered_slots: dict[str, str] = Field(default_factory=dict)
+    explicit_assumptions: dict[str, str] = Field(default_factory=dict)
+    enriched_goal_text: str = Field(min_length=1)

@@ -161,7 +161,7 @@ Argus/
 
 ---
 
-## Quick Start
+## Quick Start (Out of the Box)
 
 Requires **Python 3.12+** and [`uv`](https://docs.astral.sh/uv/).
 
@@ -171,20 +171,21 @@ git clone https://github.com/Deltropy/DeltaArgus.git
 cd DeltaArgus
 uv sync --extra dev
 
-# 2. Configure .env (LLM_API_KEY required; TAVILY / FIRECRAWL / JINA / SOCIALDATA optional)
-# Verify provider connectivity (including keyless Exa, AIHOT, and Jina fallback)
-uv run python -m argus check-providers
+# 2. First-run setup wizard (.env presets, SQLite init & workspace diagnostics)
+uv run argus init          # or `uv run argus doctor` anytime to check health
+uv run argus check-providers
 
-# 3. Consumer side: decompose a broad goal into Topics, Subscriptions & Tickets
-uv run python -m argus onboard-project "Your research goal and constraints"
+# 3. Consumer side: Stage-0 High-VoI clarification, then decompose into Topics, GoalGraph & Tickets
+uv run argus clarify "Your broad research goal"
+uv run argus onboard-project "Your research goal and constraints" --interactive
 
 # 4. Producer side: probe, generate fetcher.py, verify in sandbox & commit atomically
-uv run python -m argus create-topic <topic_id>
-uv run python -m argus extend-topic <topic_id> "Refinement or enrichment instruction"
+uv run argus create-topic <topic_id>
+uv run argus extend-topic <topic_id> "Refinement or enrichment instruction"
 
 # 5. Fast loop: isolated subprocess sandbox + HTTP 304 + V2 outbox & artifact provenance
-uv run python -m argus run-topic <topic_id>
-uv run python -m argus run-all --auto-heal          # honors failure backoff (--force overrides)
+uv run argus run-topic <topic_id>
+uv run argus run-all --auto-heal          # honors failure backoff (--force overrides)
 ```
 
 ### Operations & Integration CLI
@@ -192,7 +193,8 @@ uv run python -m argus run-all --auto-heal          # honors failure backoff (--
 ```bash
 # Run persistent Cron scheduler + periodic SourceScout + local async HTTP webhook (default 127.0.0.1:8787)
 # Exposes: GET /health, GET /v1/tickets, GET /v1/sources/scores, GET /v1/candidates,
-#          GET /v1/topics/<topic_id>/history, GET /v1/projects/<project_id>/goal-graph, POST /v1/signals
+#          GET /v1/topics/<topic_id>/history, GET /v1/projects/<project_id>/goal-graph,
+#          POST /v1/clarify, POST /v1/signals
 uv run python -m argus daemon --webhook-port 8787 --auto-heal --scout-interval-hours 24
 
 # Dispatch an external signal (DeltaWorld knowledge gap / DeltaCassandra VoI / webhook)
@@ -233,7 +235,7 @@ uv run ruff check && uv run mypy engine && uv run pytest -q
 
 | Resource | Description |
 | :--- | :--- |
-| [ROADMAP.md](ROADMAP.md) | Argus adaptive, temporal & goal-graph roadmap (A1–A11) & acceptance criteria |
+| [ROADMAP.md](ROADMAP.md) | Argus adaptive, temporal, goal-graph, clarification & UX roadmap (A1–A13) |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Engineering architecture specification, ADRs & security guardrails |
 | [docs/ECOSYSTEM_CONTRACTS.md](docs/ECOSYSTEM_CONTRACTS.md) | Argus ↔ World ↔ Decision three-layer boundary contract memo |
 | [docs/schemas/snapshot_event.v2.schema.json](docs/schemas/snapshot_event.v2.schema.json) | V2 `SnapshotEvent` JSON Schema (backward-compatible with [V1 Schema](docs/schemas/snapshot_event.v1.schema.json)) |

@@ -128,6 +128,28 @@ Argus 交付能复核的观测。World 负责跨来源实体归一、时间解�
 
 **验收**　官方 Recon 通道严格屏蔽社交域，Axis 5 逆向画像通道定向采集社交达成者并完成独立作者去重与时间衰减；社交样本永远标注 `empirical_precedent` 不覆盖 `T1` 官源；从达成者案例中发现的新替代路径可作为未核验候选边合入 `GoalGraph` 并生成 `T1` 核验线索。
 
+---
+
+## Phase IV 路线图：Stage-0 高信息价值澄清闸门与真机信噪比加固（A12）
+
+基于真实模糊目标端到端实测暴露的 4 项高影响问题，补齐前置交互式澄清与信源提纯闭环：
+
+## A12 · P0 · Stage-0 高信息价值（High-VoI）澄清闸门与信源提纯
+
+- [x] **Stage-0 高分叉问题诊断与双模式澄清（`contracts.py` + `project_architect.py`）**：新增 `ClarificationQuestion`、`ClarificationPlan`、`ClarifiedGoalBrief` 与 `ProjectArchitect.triage_clarification()`；在进入 Stage 1 之前诊断目标中决定路径剪枝的关键缺失槽位（最多 3–5 题，每题标明 `why_it_matters`、选项与默认假设），信息充分时自动跳过；支持 CLI 交互问答（`argus clarify`、`argus onboard-project --interactive / --answers-json / --no-clarify`）与 Webhook 非交互端点（`POST /v1/clarify`），未回答项以显式 `assumptions` 落盘，绝不阻塞自动化流水线。
+- [x] **社交逆向画像反中介/反 AI 软文过滤（`persona_miner.py`）**：识别并剔除知乎/小红书/LinkedIn 等社区里的留学中介机构号、营销软文与“内容疑似 AI 生成”账号，保留一手个人复盘样本并在 `PersonaCohortReport` 记录 `filtered_promo_count`。
+- [x] **`GoalGraph` 节点 `persona_queries` 自动回填**：`ProjectArchitect.onboard()` 落盘 `goal_graph.yaml` 时，将 Stage 1 `achiever_personas` 的精准社区查询自动回填至对应里程碑/终态节点，避免 `mine-personas` 回退到泛搜词。
+- [x] **动态过期文档/旧年份 PDF 降权**：将 `_score_hit_authority()` 的硬编码旧年份惩罚升级为动态年份判定（早于当前年份 4 年以上的归档 PDF 自动降权），确保最新政策与现行官页优先排序。
+
+**验收**　模糊目标触发 3–5 个高分叉澄清题且附带剪枝说明，充分目标自动判定 `is_sufficient=True` 跳过；回答或默认假设均结构化注入 Stage 1–3 与 `project.yaml`；中介营销号/AI 生成帖被 `PersonaPrecedentMiner` 剔除并计数；`goal_graph.yaml` 节点自动带回填 `persona_queries`；2013 年等陈旧 PDF 排序低于现行官页。
+
+## A13 · P1 · CLI 开箱体验优化与跨地域相关性过滤
+
+- [x] **跨地域无关社交帖过滤（`persona_miner.py`）**：新增 `detect_regions()` 与 `is_offtopic_region()`，在挖掘特定国家/地区项目的社交逆向画像时，自动过滤纯属其他无关地域的泛匹配噪声并在 `PersonaCohortReport` 记录 `filtered_offtopic_count`。
+- [x] **零门槛 CLI 入口与向导（`pyproject.toml` + `onboarding.py`）**：注册 `[project.scripts] argus = "argus.cli:main"`（支持直接 `uv run argus ...`）；新增 `argus init`（交互式/非交互式配置 `.env`、模型预设、初始化 SQLite 与目录）与 `argus doctor`（一键诊断环境、密钥、工作区与信源健康状态）。
+
+**验收**　新用户仅需 `uv sync` → `uv run argus init` → `uv run argus doctor` 即可完成环境就绪并直接运行 `uv run argus onboard-project "..." --interactive`；跨地域无关社区帖被精确拦截计数。
+
 ## 联调顺序
 
 先用 ARC 同编号双入口和合规规则同页多条验证 A1，再用奖学金字段缺失和 404 验证 A2，再用来源冲突验证 A3，随后按 A4（订阅过滤 + 遥测退避）→ A5（信源评分 + 自动退市替补）→ A6（主动探源 + 策略记忆回灌）完成自适应闭环验收。ArgusBench 按全量样本报告完整交付率、可定位原件比例、误合并和静默丢失数。World 单独评估语义准确率及状态回放。

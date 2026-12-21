@@ -552,6 +552,7 @@ class SignalWebhookServer:
         db: aiosqlite.Connection,
         mailbox: TicketMailbox,
         http_client: GuardedHttpClient | None = None,
+        clarifier: Any | None = None,
         bearer_token: str | None = None,
     ) -> None:
         self._host = host
@@ -561,6 +562,7 @@ class SignalWebhookServer:
         self._db = db
         self._mailbox = mailbox
         self._http_client = http_client
+        self._clarifier = clarifier
         self._bearer_token = bearer_token
         self._server: asyncio.Server | None = None
 
@@ -769,6 +771,42 @@ class SignalWebhookServer:
                 await self._send_json(writer, 200, "OK", {"tickets": tickets})
                 return
 
+            if method == "POST" and path == "/v1/clarify":
+                if self._clarifier is None:
+                    await self._send_json(
+                        writer,
+                        503,
+                        "Service Unavailable",
+                        {"error": "Stage-0 clarifier is not configured (missing LLM_API_KEY)"},
+                    )
+                    return
+                content_len = int(headers.get("content-length", "0"))
+                if content_len <= 0 or content_len > 200_000:
+                    await self._send_json(writer, 400, "Bad Request", {"error": "Invalid Content-Length"})
+                    return
+                body_bytes = await asyncio.wait_for(reader.readexactly(content_len), timeout=10.0)
+                try:
+                    raw_req = json.loads(body_bytes.decode("utf-8"))
+                    goal_text = str(raw_req.get("goal") or "").strip() if isinstance(raw_req, dict) else ""
+                except ValueError as exc:
+                    await self._send_json(writer, 422, "Unprocessable Entity", {"error": str(exc)[:300]})
+                    return
+                if not goal_text:
+                    await self._send_json(writer, 422, "Unprocessable Entity", {"error": "Field 'goal' is required"})
+                    return
+                plan, cost_usd = await self._clarifier.triage_clarification(goal_text)
+                await self._send_json(
+                    writer,
+                    200,
+                    "OK",
+                    {
+                        "status": "sufficient" if plan.is_sufficient else "needs_clarification",
+                        "llm_cost_usd": round(float(cost_usd), 6),
+                        "plan": plan.model_dump(mode="json"),
+                    },
+                )
+                return
+
             if method == "POST" and path in ("/v1/signals", "/signals"):
                 content_len = int(headers.get("content-length", "0"))
                 if content_len <= 0 or content_len > 1_000_000:
@@ -836,6 +874,7 @@ class ArgusDaemon:
         http_client: GuardedHttpClient | None = None,
         engineer: Any | None = None,
         scout: Any | None = None,
+        clarifier: Any | None = None,
         auto_heal: bool = False,
         poll_interval_sec: float = 30.0,
         downgrade_interval_hours: float = 24.0,
@@ -866,6 +905,7 @@ class ArgusDaemon:
                 db=db,
                 mailbox=mailbox,
                 http_client=http_client,
+                clarifier=clarifier,
                 bearer_token=webhook_token,
             )
             if webhook_port is not None
