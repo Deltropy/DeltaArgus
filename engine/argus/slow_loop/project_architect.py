@@ -31,7 +31,11 @@ from argus.contracts import (
     TopicRole,
     TransitionRule,
 )
-from argus.planning.goal_graph import save_goal_graph, validate_goal_graph
+from argus.planning.goal_graph import (
+    attach_root_entry_transitions,
+    save_goal_graph,
+    validate_goal_graph,
+)
 from argus.providers.llm import OpenAICompatLLM
 from argus.providers.router import SearchBackend
 from argus.providers.search import SearchHit
@@ -41,6 +45,7 @@ from argus.slow_loop.persona_miner import (
     HARD_SPAM_DOMAINS,
     OFFICIAL_EXCLUDE_DOMAINS,
     SOCIAL_PRECEDENT_DOMAINS,
+    is_domain_in_set,
 )
 from argus.storage.receipts import ProviderRejectedError
 
@@ -899,7 +904,7 @@ class ProjectArchitect:
                     h
                     for h in hits
                     if not self._is_retired_url(h.url, retired_doms)
-                    and (urlsplit(h.url).hostname or "").lower().removeprefix("www.") in SOCIAL_PRECEDENT_DOMAINS
+                    and is_domain_in_set(urlsplit(h.url).hostname or "", SOCIAL_PRECEDENT_DOMAINS)
                 ]
             else:
                 hits = [h for h in hits if not self._is_retired_url(h.url, retired_doms)]
@@ -1001,9 +1006,11 @@ class ProjectArchitect:
         hits: list[SearchHit] = []
 
         # 1. Accept ONLY verified_seed_urls that literally appeared in live <recon_evidence> (zero hallucination)
-        #    and are NOT retired in sources.yaml.
+        #    and are NOT retired in sources.yaml. For precedent_persona Topics, restrict to social/community domains.
         for url in topic.verified_seed_urls:
             if url in recon_urls and url not in seen_urls and not self._is_retired_url(url, retired_doms):
+                if is_persona_topic and not is_domain_in_set(urlsplit(url).hostname or "", SOCIAL_PRECEDENT_DOMAINS):
+                    continue
                 seen_urls.add(url)
                 hits.append(recon_map[url])
 
@@ -1021,6 +1028,10 @@ class ProjectArchitect:
                 )
                 for h in found:
                     if h.url and h.url not in seen_urls and not self._is_retired_url(h.url, retired_doms):
+                        if is_persona_topic and not is_domain_in_set(
+                            urlsplit(h.url).hostname or "", SOCIAL_PRECEDENT_DOMAINS
+                        ):
+                            continue
                         seen_urls.add(h.url)
                         hits.append(h)
 
@@ -1194,19 +1205,23 @@ class ProjectArchitect:
                 (n.node_id for n in reversed(plan.stage_decomposition) if n.kind == "terminal"),
                 plan.stage_decomposition[-1].node_id,
             )
-            candidate_graph = GoalGraph(
-                project_id=blueprint.project.project_id,
-                goal_summary=blueprint.project.goal,
-                start_node_id=start_n,
-                terminal_node_id=term_n,
-                nodes=list(plan.stage_decomposition),
-                transitions=list(plan.candidate_transitions),
-                backward_constraints=list(plan.backward_constraints),
+            candidate_graph = attach_root_entry_transitions(
+                GoalGraph(
+                    project_id=blueprint.project.project_id,
+                    goal_summary=blueprint.project.goal,
+                    start_node_id=start_n,
+                    terminal_node_id=term_n,
+                    nodes=list(plan.stage_decomposition),
+                    transitions=list(plan.candidate_transitions),
+                    backward_constraints=list(plan.backward_constraints),
+                )
             )
             if not validate_goal_graph(candidate_graph):
                 resolved_graph = candidate_graph
-        elif resolved_graph is not None and validate_goal_graph(resolved_graph):
-            resolved_graph = None
+        elif resolved_graph is not None:
+            resolved_graph = attach_root_entry_transitions(resolved_graph)
+            if validate_goal_graph(resolved_graph):
+                resolved_graph = None
 
         known_after = existing_ids | set(created_topics)
         valid_edges = [e for e in blueprint.subscriptions if e.topic_id in known_after]

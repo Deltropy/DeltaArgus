@@ -93,6 +93,37 @@ def save_goal_graph(workspace_root: Path, graph: GoalGraph) -> Path:
     return path
 
 
+def attach_root_entry_transitions(graph: GoalGraph) -> GoalGraph:
+    """Connect orphan root method/milestone nodes (indegree=0, used as prerequisites) from start_node_id."""
+    targets_with_incoming = {r.target_node_id for r in graph.transitions}
+    used_as_prereq = {p for r in graph.transitions for p in r.prerequisite_node_ids}
+    existing_rule_ids = {r.rule_id for r in graph.transitions}
+    added: list[TransitionRule] = []
+    for node in graph.nodes:
+        nid = node.node_id
+        if nid == graph.start_node_id:
+            continue
+        if nid not in targets_with_incoming and nid in used_as_prereq:
+            rid = f"r_entry_{nid}"
+            if rid in existing_rule_ids:
+                rid = f"r_auto_entry_{nid}"
+            existing_rule_ids.add(rid)
+            added.append(
+                TransitionRule(
+                    rule_id=rid,
+                    target_node_id=nid,
+                    prerequisite_node_ids=[graph.start_node_id],
+                    logic="OR",
+                    method_label=f"Entry from {graph.start_node_id} into {node.label[:60]}",
+                    status=node.status,
+                    evidence_class=node.evidence_class,
+                )
+            )
+    if not added:
+        return graph
+    return graph.model_copy(update={"transitions": [*added, *graph.transitions]})
+
+
 def validate_goal_graph(graph: GoalGraph) -> list[str]:
     """Validate referential integrity and acyclicity of a GoalGraph; returns list of violation messages."""
     errors: list[str] = []
@@ -215,31 +246,48 @@ def enumerate_viable_routes(
     def _derive(
         nid: str,
         visiting: frozenset[str],
-    ) -> list[tuple[frozenset[str], frozenset[str]]]:
+    ) -> list[dict[str, tuple[str, tuple[str, ...]]]]:
+        """Return consistent minimal choice maps `{node_id: (rule_id, chosen_prereqs)}` for `nid`."""
         if nid in blocked_n or nid in visiting:
             return []
         if nid == graph.start_node_id:
-            return [(frozenset({nid}), frozenset())]
+            return [{}]
 
         next_visiting = visiting | {nid}
-        derivations: list[tuple[frozenset[str], frozenset[str]]] = []
-        seen_sigs: set[tuple[frozenset[str], frozenset[str]]] = set()
+        derivations: list[dict[str, tuple[str, tuple[str, ...]]]] = []
+        seen_sigs: set[frozenset[tuple[str, str, tuple[str, ...]]]] = set()
 
-        def _push(nset: frozenset[str], rset: frozenset[str]) -> None:
-            sig = (nset, rset)
+        def _push(cmap: dict[str, tuple[str, tuple[str, ...]]]) -> None:
+            sig = frozenset((k, v[0], v[1]) for k, v in cmap.items())
             if sig not in seen_sigs and len(derivations) < max_routes:
                 seen_sigs.add(sig)
-                derivations.append(sig)
+                derivations.append(cmap)
+
+        def _consistent_merge(
+            a: dict[str, tuple[str, tuple[str, ...]]],
+            b: dict[str, tuple[str, tuple[str, ...]]],
+        ) -> dict[str, tuple[str, tuple[str, ...]]] | None:
+            for k, val in b.items():
+                if k in a and a[k] != val:
+                    return None
+            merged = dict(a)
+            merged.update(b)
+            return merged
 
         for rule in rules_by_target.get(nid, []):
             if rule.logic == "OR":
                 for pre in rule.prerequisite_node_ids:
-                    for sub_n, sub_r in _derive(pre, next_visiting):
-                        _push(sub_n | {nid}, sub_r | {rule.rule_id})
+                    for sub_map in _derive(pre, next_visiting):
+                        if nid in sub_map and sub_map[nid] != (rule.rule_id, (pre,)):
+                            continue
+                        nxt_map = dict(sub_map)
+                        nxt_map[nid] = (rule.rule_id, (pre,))
+                        _push(nxt_map)
             else:
-                # AND rule: ALL prerequisites must have at least one viable derivation.
-                combined: list[tuple[frozenset[str], frozenset[str]]] = [
-                    (frozenset({nid}), frozenset({rule.rule_id}))
+                # AND rule: ALL prerequisites must hold with mutually consistent shared-node choices.
+                prereq_tuple = tuple(rule.prerequisite_node_ids)
+                combined: list[dict[str, tuple[str, tuple[str, ...]]]] = [
+                    {nid: (rule.rule_id, prereq_tuple)}
                 ]
                 feasible = True
                 for pre in rule.prerequisite_node_ids:
@@ -247,24 +295,31 @@ def enumerate_viable_routes(
                     if not sub_list:
                         feasible = False
                         break
-                    next_combined: list[tuple[frozenset[str], frozenset[str]]] = []
-                    for cur_n, cur_r in combined:
-                        for sub_n, sub_r in sub_list:
-                            next_combined.append((cur_n | sub_n, cur_r | sub_r))
-                            if len(next_combined) >= max_routes:
-                                break
+                    next_combined: list[dict[str, tuple[str, tuple[str, ...]]]] = []
+                    for cur_map in combined:
+                        for sub_map in sub_list:
+                            merged = _consistent_merge(cur_map, sub_map)
+                            if merged is not None:
+                                next_combined.append(merged)
+                                if len(next_combined) >= max_routes:
+                                    break
                         if len(next_combined) >= max_routes:
                             break
+                    if not next_combined:
+                        feasible = False
+                        break
                     combined = next_combined
                 if feasible:
-                    for nset, rset in combined:
-                        _push(nset, rset)
+                    for cmap in combined:
+                        _push(cmap)
 
         return derivations
 
-    raw_routes = _derive(target, frozenset())
+    raw_maps = _derive(target, frozenset())
     results: list[ViableRoute] = []
-    for nset, rset in raw_routes:
+    for cmap in raw_maps:
+        nset = frozenset({graph.start_node_id, target, *cmap.keys()} | {p for _, ps in cmap.values() for p in ps})
+        rset = frozenset(rid for rid, _ in cmap.values())
         used_rules = [rule_map[rid] for rid in sorted(rset) if rid in rule_map]
         ordered = _topo_sort_subset(
             nset,

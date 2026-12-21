@@ -51,6 +51,14 @@ SOCIAL_PRECEDENT_DOMAINS: frozenset[str] = frozenset(
 
 OFFICIAL_EXCLUDE_DOMAINS: list[str] = sorted(HARD_SPAM_DOMAINS | SOCIAL_PRECEDENT_DOMAINS)
 
+
+def is_domain_in_set(host: str, domain_set: frozenset[str] | set[str]) -> bool:
+    """Match exact domain or any subdomain (e.g. zhuanlan.zhihu.com matches zhihu.com)."""
+    clean = host.strip().lower().removeprefix("www.")
+    if not clean:
+        return False
+    return any(clean == dom or clean.endswith(f".{dom}") for dom in domain_set)
+
 _DATE_IN_TEXT_RE = re.compile(
     r"\b(20[12]\d-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?|20[12]\d年\d{1,2}月(?:\d{1,2}日)?)\b"
 )
@@ -137,12 +145,18 @@ def _infer_platform_and_author(url: str, fallback_title: str) -> tuple[str, str,
     if host == "linkedin.com" and len(parts) >= 2 and parts[0].lower() == "in":
         handle = parts[1].lower()
         return "linkedin", f"linkedin:{handle}", handle
-    if host == "zhihu.com" and len(parts) >= 2 and parts[0].lower() == "people":
-        handle = parts[1].lower()
-        return "zhihu", f"zhihu:{handle}", handle
-    if host == "xiaohongshu.com" and len(parts) >= 2 and parts[0].lower() == "user":
-        handle = parts[-1].lower()
-        return "xiaohongshu", f"xhs:{handle}", handle
+    if host == "zhihu.com" or host.endswith(".zhihu.com"):
+        if len(parts) >= 2 and parts[0].lower() == "people":
+            handle = parts[1].lower()
+            return "zhihu", f"zhihu:{handle}", handle
+        if len(parts) >= 2 and parts[0].lower() == "p":
+            return "zhihu", f"zhihu:post_{parts[1]}", None
+        return "zhihu", f"zhihu:page_{hashlib.sha256(url.encode()).hexdigest()[:10]}", None
+    if host == "xiaohongshu.com" or host.endswith(".xiaohongshu.com"):
+        if len(parts) >= 2 and parts[0].lower() == "user":
+            handle = parts[-1].lower()
+            return "xiaohongshu", f"xhs:{handle}", handle
+        return "xiaohongshu", f"xhs:note_{hashlib.sha256(url.encode()).hexdigest()[:10]}", None
 
     digest = hashlib.sha256(f"{host}:{url}:{fallback_title[:40]}".encode()).hexdigest()[:12]
     platform = host.split(".")[0] if "." in host else host
@@ -349,9 +363,9 @@ class PersonaPrecedentMiner:
 
             for hit in hits:
                 host = (urlsplit(hit.url).hostname or "").lower().removeprefix("www.")
-                if not host or host in HARD_SPAM_DOMAINS:
+                if not host or is_domain_in_set(host, HARD_SPAM_DOMAINS):
                     continue
-                if host not in SOCIAL_PRECEDENT_DOMAINS:
+                if not is_domain_in_set(host, SOCIAL_PRECEDENT_DOMAINS):
                     continue
                 raw_hits_count += 1
                 platform, author_id, handle = _infer_platform_and_author(hit.url, hit.title)

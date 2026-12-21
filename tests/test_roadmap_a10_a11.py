@@ -530,3 +530,46 @@ async def test_a10_a11_hardening_rfc2822_llm_normalization_and_choke_point_wakeu
         assert w_branch[0].is_choke_point_impact is False
     finally:
         await db.close()
+
+
+def test_a10_a11_diamond_minimality_root_attach_and_subdomain_matching() -> None:
+    from argus.planning.goal_graph import attach_root_entry_transitions
+    from argus.slow_loop.persona_miner import is_domain_in_set
+
+    # Subdomain matching for social precedent platforms.
+    assert is_domain_in_set("zhuanlan.zhihu.com", SOCIAL_PRECEDENT_DOMAINS) is True
+    assert is_domain_in_set("old.reddit.com", SOCIAL_PRECEDENT_DOMAINS) is True
+    assert is_domain_in_set("evilzhihu.com", SOCIAL_PRECEDENT_DOMAINS) is False
+
+    # Diamond graph where LLM omitted start_state -> b1/b2/b3 edges AND has shared diamond (c2 -> c3 -> c4 AND c2 -> c4).
+    diamond = GoalGraph(
+        project_id="diamond_test",
+        goal_summary="Diamond minimality",
+        start_node_id="s0",
+        terminal_node_id="c4",
+        nodes=[
+            GoalNode(node_id="s0", label="Start", kind="start"),
+            GoalNode(node_id="b1", label="B1", kind="method"),
+            GoalNode(node_id="b2", label="B2", kind="method"),
+            GoalNode(node_id="b3", label="B3", kind="method"),
+            GoalNode(node_id="c0", label="C0", kind="milestone"),
+            GoalNode(node_id="c2", label="C2", kind="milestone"),
+            GoalNode(node_id="c3", label="C3", kind="milestone"),
+            GoalNode(node_id="c4", label="C4", kind="terminal"),
+        ],
+        transitions=[
+            TransitionRule(rule_id="r_b1", target_node_id="c0", prerequisite_node_ids=["b1"], logic="OR"),
+            TransitionRule(rule_id="r_b2", target_node_id="c0", prerequisite_node_ids=["b2"], logic="OR"),
+            TransitionRule(rule_id="r_b3", target_node_id="c0", prerequisite_node_ids=["b3"], logic="OR"),
+            TransitionRule(rule_id="r_c2", target_node_id="c2", prerequisite_node_ids=["c0"], logic="AND"),
+            TransitionRule(rule_id="r_c3", target_node_id="c3", prerequisite_node_ids=["c2"], logic="AND"),
+            TransitionRule(rule_id="r_c4", target_node_id="c4", prerequisite_node_ids=["c3", "c2"], logic="AND"),
+        ],
+    )
+    attached = attach_root_entry_transitions(diamond)
+    routes = enumerate_viable_routes(attached)
+    # Must yield exactly 3 clean routes (one each for b1, b2, b3), NEVER redundant {b1, b2} mixes!
+    assert len(routes) == 3
+    for rt in routes:
+        chosen_b = set(rt.ordered_nodes) & {"b1", "b2", "b3"}
+        assert len(chosen_b) == 1
